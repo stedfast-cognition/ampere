@@ -23,6 +23,7 @@ import link.socket.ampere.agents.domain.event.ProviderCallStartedEvent
 import link.socket.ampere.agents.domain.reasoning.ConfidenceSource
 import link.socket.ampere.agents.domain.routing.local.InferenceLocality
 import link.socket.ampere.api.model.TokenUsage
+import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.decide.ModelSnapshot
 import link.socket.ampere.plug.permission.PlugPermission
 
@@ -307,6 +308,20 @@ class EventSerializationTest {
         success = true,
         via = via,
     )
+
+    @Test
+    fun `a refused provider call round-trips and any other has no refusal key`() {
+        val refused: Event = providerCallCompleted()
+            .copy(
+                success = false,
+                refusal = UpstreamRefusal(retryCanHelp = false, code = "insufficient_credit", status = 402),
+            )
+
+        val text = json.encodeToString(Event.serializer(), refused)
+
+        assertEquals(refused, json.decodeFromString(Event.serializer(), text))
+        assertFalse("refusal" in json.encodeToString(Event.serializer(), providerCallCompleted()))
+    }
 
     @Test
     fun `a provider call pair round-trips the route its call travelled`() {

@@ -39,6 +39,7 @@ import link.socket.ampere.agents.domain.reasoning.Idea
 import link.socket.ampere.agents.domain.reasoning.Perception
 import link.socket.ampere.agents.domain.reasoning.Plan
 import link.socket.ampere.agents.domain.reasoning.PlanExecutor
+import link.socket.ampere.agents.domain.reasoning.refusedOutcome
 import link.socket.ampere.agents.domain.state.AgentState
 import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.domain.task.TaskId
@@ -768,7 +769,8 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
         plan: Plan,
     ): Outcome {
         if (plan.tasks.isEmpty()) {
-            return Outcome.blank
+            // A plan the transport's refusal emptied failed; any other had nothing to do (AMPR-520).
+            return plan.refusedOutcome() ?: Outcome.blank
         }
 
         val walkStartedAt = Clock.System.now()

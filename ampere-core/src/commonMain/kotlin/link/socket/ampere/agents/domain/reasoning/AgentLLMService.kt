@@ -37,6 +37,8 @@ import link.socket.ampere.llm.MissingUpstreamLlmClientException
 import link.socket.ampere.llm.ServedBy
 import link.socket.ampere.llm.UpstreamCompletion
 import link.socket.ampere.llm.UpstreamLlmClient
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.upstreamRefusal
 import link.socket.ampere.util.ioDispatcher
 import link.socket.ampere.util.logWith
 
@@ -293,6 +295,7 @@ class AgentLLMService(
                     errorType = t::class.simpleName ?: "UnknownError",
                     causedBy = startedEventId,
                     via = via,
+                    refusal = t.upstreamRefusal(),
                 )
                 throw t
             }
@@ -485,6 +488,7 @@ class AgentLLMService(
                 causedBy = startedEventId,
                 via = resolved.via,
                 transportChoosesModel = transportChoosesModel,
+                refusal = t.upstreamRefusal(),
             )
             throw t
         }
@@ -743,6 +747,7 @@ class AgentLLMService(
         servedRoutingReason: String? = null,
         via: ProviderId?,
         transportChoosesModel: Boolean = false,
+        refusal: UpstreamRefusal? = null,
     ) {
         val publishingAgentId = eventApi?.agentId ?: return
         val completedAt = Clock.System.now()
@@ -764,6 +769,7 @@ class AgentLLMService(
                     servedRoutingReason = servedRoutingReason,
                     via = via,
                     transportChoosesModel = transportChoosesModel,
+                    refusal = refusal,
                 ),
                 causedBy = causedBy,
                 runId = routingContext?.workflowId,

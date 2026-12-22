@@ -64,6 +64,7 @@ import link.socket.ampere.field.Hardness
 import link.socket.ampere.field.Rule
 import link.socket.ampere.llm.UpstreamLlmClient
 import link.socket.ampere.llm.decide.UpstreamDecisionClient
+import link.socket.ampere.llm.upstreamRefusal
 import link.socket.ampere.plug.PlugManifest
 import link.socket.ampere.plug.permission.UserGrants
 import link.socket.ampere.propel.Breaker
@@ -678,6 +679,7 @@ open class SparkBasedAgent<S : AgentState>(
                     "cognitiveConfig.reasoningSteps.execute = false to declare tool-less " +
                     "steps free instead of leaving them undone.",
                 isCritical = true,
+                refusal = e.upstreamRefusal(),
             )
         }
 

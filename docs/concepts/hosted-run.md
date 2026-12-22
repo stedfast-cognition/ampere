@@ -245,10 +245,10 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     in its own `dispatch`: `dispatchPlanStep` reports every failure as critical, so the run
     hands `PlanExecutor` the failure as non-critical and skips the dependents itself — the
     critical-failure stop and the hold stop in `PlanExecutor` are untouched, and so is the
-    Arc path. A thrown step is a failed step like any other. Three failures stay
+    Arc path. A thrown step is a failed step like any other. Four failures stay
     critical: a cancellation, any failure on a scope that is no longer active, so a
-    cancelled run still stops where it stood, and any failure once a run quota is reached
-    (AMPR-445, invariant 19). A skipped dependent's `PlanStepStarted` /
+    cancelled run still stops where it stood, any failure once a run quota is reached
+    (AMPR-445, invariant 19), and a model call refused for good (AMPR-520, invariant 31). A skipped dependent's `PlanStepStarted` /
     `PlanStepCompleted` pair leaves through the **host's** door, because the skip is the
     run's decision, not the assigned seat's work. `RunStatus.Partial` is at least one step
     succeeded and at least one failed, across every cycle, on a run that was not
@@ -485,6 +485,20 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     reserved or a seat is built. Handed through, such a rule would throw inside every
     admission, and every step would fail closed as "not admitted". `rules` empty, the
     default, is the run as it was.
+31. **A model call refused for good ends the run, typed** (AMPR-520). A transport's refusal is
+    an `UpstreamRefusal(retryCanHelp, code, status)` ([CognitiveRelay](cognitive-relay.md)),
+    never an error string to parse. Refused under a step — the call that generates a tool's
+    arguments, or a reasoning step's own — it is on `StepOutcome.Failure.refusal`; refused in
+    PLAN it is on `Plan.refusal`, over a plan with no steps, and on the PLAN call's
+    `ProviderCallCompletedEvent.refusal`. When `retryCanHelp` is false the run makes no
+    further call for a step, a judgment or a cycle: a step's failure stays critical, as a
+    reached quota's does (invariant 19), so the rest of the cycle is skipped; a refused PLAN
+    is not sent to the `PlanGate`; the after-cycle questions and a cycle's LEARN are not
+    entered; and no further cycle opens. The run ends `Partial` when an earlier step
+    succeeded, else `Failed`, with the refusal on `RunResult.refusal` and on
+    `RunResult.outcome`. A refusal a retry can help (a rate limit) is typed in the same places
+    and changes nothing else: the failure is an ordinary one (invariant 17), a refused PLAN
+    still gets its fallback step, and `RunResult.refusal` stays null.
 
 ## How it composes
 
@@ -620,7 +634,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RecallSource` / `Recalled` | The consumer-implemented corpus SPI (`memory/`, beside `MemoryStore`) and one item of it |
 | `PlanGate` / `PlanDecision` | `review(plan)` → `Approved(plan)` (possibly trimmed) or `Stopped(reason)`; `reviewChangedStep(step, approved, actual)` when a step is about to run with arguments the gate did not approve, defaulting to `review` of a one-step plan carrying `actual` |
 | `StepArguments` / `Task.Step.argumentsHash` | `canonical`, `hash` (SHA-256 hex) and `same` over a step's arguments: key order never matters, a value always does, and none / `null` / `{}` are one value |
-| `RunResult` / `RunStatus` | `cyclesUsed`, `stepOutcomes` (each with its `origin`), `outcome`, `readExternalContent`, `resumable` (true only for a `Held` run whose record was committed); `Succeeded` / `Failed` / `Stopped` / `Held` / `Partial` |
+| `RunResult` / `RunStatus` | `cyclesUsed`, `stepOutcomes` (each with its `origin`), `outcome`, `readExternalContent`, `resumable` (true only for a `Held` run whose record was committed), `refusal` (the refusal that ended the run, else null; invariant 31); `Succeeded` / `Failed` / `Stopped` / `Held` / `Partial` |
 | `HoldResolution` | How a person settled a hold: `Completed(details)` — the consumer performed the action, and `details` becomes the held step's result — or `Declined(reason)`, also used for an expired hold |
 | `HeldRunUnavailableException` | `resume` could not take the run up: `why` is `NoStore`, `NotHeld`, `StillOpen` or `AlreadyClaimed`. Thrown before anything is built or published |
 | `RunObservation` | What OBSERVE hands the verifier's Probes: run id, goal, cycle, prior results |
@@ -699,6 +713,12 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
 
 ## Anti-patterns
 
+- **Matching a step's error text to learn that the transport refused the call.** The text is
+  the provider's and is free to change; the refusal is on the step, the plan and the result
+  as an `UpstreamRefusal` (AMPR-520).
+- **Ending the run on any refusal, or on any failed call.** Only `retryCanHelp == false` says
+  the next call meets the same answer. A rate limit or a dropped connection may not, and the
+  planner is entitled to another try.
 - **Handing a consumer `Rule.AccessPolicy` to `RunPolicy.rules` as if it added a check.**
   `Breaker.canEvaluate` is true for it, so `open` accepts it, but it is checked through the
   same `PlugPermissionGate` call as the tool's own access rule, so it adds nothing on a plug

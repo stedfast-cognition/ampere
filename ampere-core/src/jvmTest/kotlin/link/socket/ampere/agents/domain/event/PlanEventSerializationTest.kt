@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.domain.outcome.TrippedRule
 import link.socket.ampere.data.DEFAULT_JSON
+import link.socket.ampere.llm.UpstreamRefusal
 
 /**
  * AMPR-472 (F33): `PlanEvent.StepAdmitted` and a tripped step's `StepOutcome.Failure` through
@@ -70,6 +71,18 @@ class PlanEventSerializationTest {
 
         assertFalse("tripped" in Json.parseToJsonElement(text).jsonObject, "got $text")
         assertEquals(failure(tripped = null), DEFAULT_JSON.decodeFromString(StepOutcome.serializer(), text))
+    }
+
+    @Test
+    fun `a refused step round-trips and any other failure has no refusal key`() {
+        val refused: StepOutcome = failure(tripped = null)
+            .copy(refusal = UpstreamRefusal(retryCanHelp = false, code = "insufficient_credit", status = 402))
+
+        val text = DEFAULT_JSON.encodeToString(StepOutcome.serializer(), refused)
+
+        assertEquals(refused, DEFAULT_JSON.decodeFromString(StepOutcome.serializer(), text))
+        val unrefused = DEFAULT_JSON.encodeToString(StepOutcome.serializer(), failure(tripped = null))
+        assertFalse("refusal" in Json.parseToJsonElement(unrefused).jsonObject, "got $unrefused")
     }
 
     @Test

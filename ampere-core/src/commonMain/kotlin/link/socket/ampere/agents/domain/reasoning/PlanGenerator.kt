@@ -24,6 +24,8 @@ import link.socket.ampere.agents.execution.recalledBlock
 import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.llm.MissingUpstreamLlmClientException
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.upstreamRefusal
 import link.socket.ampere.util.logWith
 
 /**
@@ -40,7 +42,9 @@ import link.socket.ampere.util.logWith
  * 4. Parse LLM response into Plan object with Task objects, including whether
  *    the planner asked for a person ([Plan.requiresHumanInput]), which seat runs
  *    each step, and a schema-described tool's arguments inline ([PlanSeat])
- * 5. Fall back to simple plan if LLM call or parsing fails
+ * 5. Fall back to simple plan if LLM call or parsing fails — unless the transport refused
+ *    the call for a reason no retry can help, which ends planning with the refusal on an
+ *    empty plan ([Plan.refusal], AMPR-520)
  *
  * A caller planning a *later cycle* of the same task — a hosted run with cycles left
  * (AMPR-424) — passes the step results so far as `priorResults` and the cycle number
@@ -114,7 +118,8 @@ class PlanGenerator(
      *   available.", which would contradict the system message. False, the default, is every
      *   caller whose active prompt has no recalled section, and leaves the prompt
      *   byte-identical. A [customPromptBuilder] is handed [relevantKnowledge] either way.
-     * @return A Plan containing sequential steps to accomplish the goal
+     * @return A Plan containing sequential steps to accomplish the goal, or one with no steps
+     *   and a [Plan.refusal] when the transport refused the planning call for good (AMPR-520)
      */
     suspend fun generate(
         task: Task,
@@ -184,7 +189,17 @@ class PlanGenerator(
             logger.w(e) { "[PLAN] No upstream transport configured; planning nothing" }
             Plan.blank
         } catch (e: Exception) {
-            createFallbackPlan(task, taskFactory, "Plan generation failed: ${e.message}", cycle)
+            val refusal = e.upstreamRefusal()
+            if (refusal != null && !refusal.retryCanHelp) {
+                // The fallback's one step is a model call, and it would be refused for the same
+                // reason (AMPR-520). Planning ends here, with the refusal on the plan.
+                logger.w(e) {
+                    "[PLAN] The transport refused the planning call (${refusal.describe()}); planning nothing"
+                }
+                Plan.ForTask(task = task, refusal = refusal)
+            } else {
+                createFallbackPlan(task, taskFactory, "Plan generation failed: ${e.message}", cycle, refusal)
+            }
         }
     }
 
@@ -549,13 +564,15 @@ class PlanGenerator(
         if (cycle <= 1) "step-$index-$taskId" else "c$cycle-step-$index-$taskId"
 
     /**
-     * Creates a fallback plan when generation fails.
+     * Creates a fallback plan when generation fails, carrying the [refusal] it failed on if
+     * the transport refused the call and another may be accepted.
      */
     private fun createFallbackPlan(
         task: Task,
         taskFactory: TaskFactory,
         reason: String,
         cycle: Int,
+        refusal: UpstreamRefusal?,
     ): Plan {
         if (task is Task.Blank) {
             return Plan.blank
@@ -577,6 +594,7 @@ class PlanGenerator(
             expectations = Expectations.blank,
             // No planner ran, so no planner asked for a person.
             requiresHumanInput = false,
+            refusal = refusal,
         )
     }
 

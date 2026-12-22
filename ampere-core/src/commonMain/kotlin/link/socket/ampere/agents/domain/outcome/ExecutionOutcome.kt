@@ -15,6 +15,7 @@ import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.agents.execution.results.ExecutionResult
 import link.socket.ampere.agents.execution.tools.git.GitOperationResponse
 import link.socket.ampere.agents.execution.tools.issue.BatchIssueCreateResponse
+import link.socket.ampere.llm.UpstreamRefusal
 
 /**
  * Standardized execution outcomes.
@@ -108,6 +109,10 @@ sealed interface ExecutionOutcome : Outcome {
      * one-step plan, the message *is* the step's report. A tool returning one of these
      * itself leaves it `External`; a tool's origin is declared on the tool. Never written
      * when it is the default, so these encode as they did before the field existed.
+     *
+     * [Failure.refusal] is the transport's refusal when a refused model call is why nothing was
+     * done (AMPR-520): the tool engine sets it when a call's arguments could not be generated,
+     * and a plan's fold carries its steps'. Never written when null.
      */
     @Serializable
     sealed interface NoChanges : ExecutionOutcome {
@@ -138,6 +143,8 @@ sealed interface ExecutionOutcome : Outcome {
             val message: String,
             @EncodeDefault(EncodeDefault.Mode.NEVER)
             val origin: ContentOrigin = ContentOrigin.External,
+            @EncodeDefault(EncodeDefault.Mode.NEVER)
+            val refusal: UpstreamRefusal? = null,
         ) : NoChanges, ExecutionOutcome.Failure {
 
             override val id: OutcomeId =

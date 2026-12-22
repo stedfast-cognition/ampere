@@ -137,9 +137,11 @@ class OpenRouterUpstreamLlmClient(
         }
         val text = response.bodyAsText()
         if (!response.status.isSuccess()) {
-            throw IllegalStateException(
-                "OpenRouter answered ${response.status.value}: ${text.take(ERROR_BODY_PREVIEW)}",
-            )
+            val status = response.status.value
+            val message = "OpenRouter answered $status: ${text.take(ERROR_BODY_PREVIEW)}"
+            throw refusalForStatus(status, errorCode(text))
+                ?.let { UpstreamRefusedException(refusal = it, message = message) }
+                ?: IllegalStateException(message)
         }
 
         val envelope = OpenRouterJson.parseToJsonElement(text).jsonObject
@@ -197,6 +199,11 @@ class OpenRouterUpstreamLlmClient(
         /** `usage.cost`, which OpenRouter reports in credits priced one-to-one with US dollars. */
         fun reportedCost(envelope: JsonObject): Double? =
             ((envelope["usage"] as? JsonObject)?.get("cost") as? JsonPrimitive)?.doubleOrNull
+
+        /** `error.code` of an error body, or null for a body that is not the documented shape. */
+        fun errorCode(body: String): String? = runCatching {
+            (OpenRouterJson.parseToJsonElement(body).jsonObject["error"] as? JsonObject)?.string("code")
+        }.getOrNull()
 
         fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 

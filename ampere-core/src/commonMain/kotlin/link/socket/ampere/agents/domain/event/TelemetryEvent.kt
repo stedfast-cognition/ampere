@@ -11,6 +11,7 @@ import link.socket.ampere.agents.domain.Urgency
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.provider.ProviderId
+import link.socket.ampere.llm.UpstreamRefusal
 
 /**
  * Public telemetry events emitted around each LLM call.
@@ -142,6 +143,17 @@ data class ProviderCallCompletedEvent(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val transportChoosesModel: Boolean = false,
+    /**
+     * Why the transport refused the call, when that is how it failed (AMPR-520): whether
+     * another call may be accepted, and the transport's own code. It is on the record here
+     * because a refused PLAN has no step outcome to carry it. Null for a call that
+     * succeeded, or failed any other way.
+     *
+     * Never encoded while null, so every other call's stored row is byte-identical to one
+     * written before this field existed.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val refusal: UpstreamRefusal? = null,
 ) : TelemetryEvent {
 
     override val eventType: EventType = EVENT_TYPE

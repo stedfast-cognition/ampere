@@ -292,5 +292,27 @@ class OpenRouterUpstreamLlmClientTest {
         val message = failure.message.orEmpty()
         assertTrue(message.startsWith("OpenRouter answered 503: "))
         assertEquals(body.take(200), message.removePrefix("OpenRouter answered 503: "))
+        assertNull(failure.upstreamRefusal(), "an outage is a failed call and not a refused one")
+    }
+
+    @Test
+    fun `an account out of credit is a typed refusal with the same message`() = runTest {
+        val body = """{"error":{"code":402,"message":"Insufficient credits"}}"""
+
+        val failure = assertFailsWith<UpstreamRefusedException> {
+            client(status = HttpStatusCode.PaymentRequired, body = body).callDetailed(request, routed)
+        }
+
+        assertEquals(UpstreamRefusal(retryCanHelp = false, code = "402", status = 402), failure.refusal)
+        assertEquals("OpenRouter answered 402: $body", failure.message)
+    }
+
+    @Test
+    fun `a refusal whose body is not JSON has a status and no code`() = runTest {
+        val failure = assertFailsWith<UpstreamRefusedException> {
+            client(status = HttpStatusCode.TooManyRequests, body = "slow down").callDetailed(request, routed)
+        }
+
+        assertEquals(UpstreamRefusal(retryCanHelp = true, status = 429), failure.refusal)
     }
 }

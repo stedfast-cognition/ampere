@@ -26,6 +26,8 @@ import link.socket.ampere.agents.domain.reasoning.PlanExecutor
 import link.socket.ampere.agents.domain.reasoning.PlanSeat
 import link.socket.ampere.agents.domain.reasoning.StepResult
 import link.socket.ampere.agents.domain.reasoning.defaultPerceptionContext
+import link.socket.ampere.agents.domain.reasoning.finalRefusal
+import link.socket.ampere.agents.domain.reasoning.refusedOutcome
 import link.socket.ampere.agents.domain.task.AssignedTo
 import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.domain.task.TaskId
@@ -51,6 +53,7 @@ import link.socket.ampere.field.Ref
 import link.socket.ampere.field.Subject
 import link.socket.ampere.goal.GoalBranch
 import link.socket.ampere.llm.DispatchingUpstreamLlmClient
+import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.decide.Judgment
 import link.socket.ampere.llm.decide.Question
 import link.socket.ampere.plug.permission.UserGrants
@@ -90,6 +93,11 @@ import link.socket.ampere.util.logWith
  * the gate sees it: one that is too long, or that names a tool no seat has, goes back to
  * the planner once, and a second plan that still breaks a rule is cut, with a
  * `PlanTruncated` on the record ahead of the gate ([withinBounds]).
+ *
+ * A model call the transport refuses for a reason no retry can help ends the run
+ * ([refusal], AMPR-520): refused in PLAN there is no plan and the gate is not asked, refused
+ * under a step the rest of the cycle is skipped, and either way nothing is asked or planned
+ * after it.
  *
  * A cycle that executed something may also be *asked* about itself before the loop
  * decides whether to continue ([assess], AMPR-421). Every answer is recorded and none
@@ -223,6 +231,18 @@ internal class RosterHostedRun(
      * failure of the cycle: the planner asked for work this run could not attempt.
      */
     private var cutToNothing: PlanEvent.PlanTruncated? = null
+
+    /** The refusal a step of this run failed on that no retry can help, or null (AMPR-520). */
+    private var refusedStep: UpstreamRefusal? = null
+
+    /**
+     * The refusal that ends this run, or null (AMPR-520): the latest PLAN's, which leaves
+     * [gatedPlan] the empty plan that carries it, or a step's. The next model call would be
+     * refused for the same reason, so there is no next one.
+     */
+    private val refusal: UpstreamRefusal?
+        get() = gatedPlan.finalRefusal ?: refusedStep
+
     private var lifecycle: TaskLifecycle? = null
     private var ideas: List<Idea> = emptyList()
     private var recalled: List<KnowledgeWithScore> = emptyList()
@@ -731,6 +751,9 @@ internal class RosterHostedRun(
      * cut to nothing skips the gate, as an empty later plan does, but ends the run as a
      * failure rather than as the planner's "done".
      *
+     * A PLAN the transport refused for good (AMPR-520) skips the gate too: the plan is empty
+     * and carries the refusal, there is nothing to approve, and it ends the run as a failure.
+     *
      * On a cycle that re-entered at PERCEIVE (AMPR-483, row N9) the planner is also handed
      * [observed] — what moved in the Field since the last PERCEIVE, rendered — which it puts
      * after the work already done as the "Observed since the last cycle" block. Null, which
@@ -754,6 +777,11 @@ internal class RosterHostedRun(
                     assignedTo = host.id,
                     taskType = MemoryTaskTypes.GENERIC,
                 )
+            }
+
+            if (generated.finalRefusal != null) {
+                gatedPlan = generated
+                return@withPhase
             }
 
             bounded.truncation?.let { truncation ->
@@ -901,8 +929,9 @@ internal class RosterHostedRun(
                 // A held cycle is not asked whether the goal is met: it is waiting, and
                 // the run has already decided that nothing follows it. Nor is a cycle the
                 // gate stopped part-way, once a step's arguments changed (AMPR-454): the
-                // gate has said nothing more runs.
-                if (heldAt == null && stoppedAt == null) {
+                // gate has said nothing more runs. Nor is one a refusal ended (AMPR-520): the
+                // question is a model call too.
+                if (heldAt == null && stoppedAt == null && refusal == null) {
                     assess()
                     // No judge under `EveryCycle`: every executed cycle re-enters at PERCEIVE
                     // (AMPR-483, row N5). Decided here rather than in `assess`, which a run
@@ -919,6 +948,8 @@ internal class RosterHostedRun(
             // A declined hold ends the run as it stands (AMPR-431): nothing after the held
             // step runs, and no further cycle is planned whatever the cap.
             if (cancellation != null || stoppedAt != null || heldAt != null || declined != null) break
+            // The next PLAN is a model call, and would be refused as this one was (AMPR-520).
+            if (refusal != null) break
             // The cap and the planner are the two ways a run ends: whichever comes
             // first. An empty plan means the host had nothing left to ask for.
             if (cyclesUsed >= policy.cycles || (gatedPlan.tasks.isEmpty() && !finishingHeldCycle)) break
@@ -940,6 +971,7 @@ internal class RosterHostedRun(
             outcome = executionOutcome(cancelled = cancellation != null),
             readExternalContent = shownExternal,
             resumable = status == RunStatus.Held && record(),
+            refusal = refusal,
         )
         settled = result
         cancellation?.let { throw it }
@@ -1437,13 +1469,15 @@ internal class RosterHostedRun(
      * [Task.Step.dependsOn], read by [failedDependencyOf]. A step that throws is a
      * failed step like any other, for the same reason.
      *
-     * Three failures stay critical, because they are not one step's fault: a cancellation
+     * Four failures stay critical, because they are not one step's fault: a cancellation
      * caught here; any failure on a scope that is no longer active — which is how a
      * tool's own cancellation arrives, swallowed into a failed outcome by
-     * `FunctionExecutor` (see [captureCancellation]); and any failure once a run quota is
-     * reached (AMPR-445). Walking on from the first two would dispatch the next step on a
+     * `FunctionExecutor` (see [captureCancellation]); any failure once a run quota is
+     * reached (AMPR-445); and a model call the transport refused for a reason no retry can
+     * help (AMPR-520). Walking on from the first two would dispatch the next step on a
      * dead run; walking on from the third would trip every remaining step one at a time,
-     * because a spend never goes back down.
+     * because a spend never goes back down; and walking on from the fourth would have each
+     * remaining step's call refused in turn.
      *
      * The step runs under the check that holds it to the arguments the gate approved
      * (AMPR-454, row H25). The check rides in the coroutine context into the seat's
@@ -1524,6 +1558,10 @@ internal class RosterHostedRun(
 
         if (result !is StepResult.Failure) return result
         failedRoots[step.id] = step.id
+        result.refusal?.takeUnless { it.retryCanHelp }?.let { refused ->
+            refusedStep = refused
+            return result.copy(isCritical = true)
+        }
         return if (coroutineContext.isActive && !quotaReached()) result.copy(isCritical = false) else result
     }
 
@@ -2008,7 +2046,8 @@ internal class RosterHostedRun(
      * outranks an earlier cycle's failure because it is why the run ended. A plan cut to
      * nothing (AMPR-452) counts as a failure beside the steps: the run could not attempt
      * what its planner asked for, so it did not succeed, and did part of its work only if
-     * an earlier cycle's step succeeded.
+     * an earlier cycle's step succeeded. A PLAN the transport refused (AMPR-520) counts the
+     * same way.
      */
     private fun currentStatus(): RunStatus = when {
         cancellation != null -> RunStatus.Failed
@@ -2016,7 +2055,8 @@ internal class RosterHostedRun(
         declined != null -> RunStatus.Failed
         stoppedAt != null -> RunStatus.Stopped
         heldAt != null -> RunStatus.Held
-        results.none { it is StepOutcome.Failure } && cutToNothing == null -> RunStatus.Succeeded
+        results.none { it is StepOutcome.Failure } && cutToNothing == null && refusal == null ->
+            RunStatus.Succeeded
         results.any { it is StepOutcome.Success || it is StepOutcome.PartialSuccess } -> RunStatus.Partial
         else -> RunStatus.Failed
     }
@@ -2034,9 +2074,14 @@ internal class RosterHostedRun(
      * step's reason and reference. [RunResult.outcome] reports it; LEARN records nothing.
      *
      * A run whose last plan was cut to nothing (AMPR-452) is a stated failure naming the
-     * cut, even after earlier cycles ran: that cut is why the run ended.
+     * cut, even after earlier cycles ran: that cut is why the run ended. So is one whose
+     * last PLAN the transport refused (AMPR-520), carrying the refusal.
      */
     private fun executionOutcome(cancelled: Boolean): ExecutionOutcome {
+        gatedPlan.refusedOutcome()?.takeUnless { cancelled }?.let { refused ->
+            return refused.copy(executorId = HOSTED_RUN_EXECUTOR_ID, ticketId = runId, taskId = goal.id)
+        }
+
         val cut = cutToNothing
         (lastPlanOutcome as? ExecutionOutcome)
             ?.takeIf { results.isNotEmpty() && !cancelled && cut == null }
