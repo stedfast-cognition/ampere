@@ -8,7 +8,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/service/AgentService.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/internal/DefaultAgentService.kt
 related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions]
-last_verified: 2026-10-31
+last_verified: 2026-12-21
 ---
 
 # Hosted Run
@@ -79,7 +79,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
    number; EXECUTE, each seat's step bracket inside it, the after-cycle OBSERVE and a cycle's
    LEARN at the cycle just executed; a resumed run's RECALL and OBSERVE at the held cycle; and
    the close-time LEARN at `RunResult.cyclesUsed`. A bracket outside a hosted run carries
-   none, and a null cycle is not encoded.
+   none, and a null cycle is not encoded. A step the host seat runs is EXECUTE nested in
+   EXECUTE on one manager: two brackets, one `## Cognitive Phase: EXECUTE` section in the
+   prompt (AMPR-522), the same as a step on any other seat.
 5. **Suspend-only.** No `runBlockingCompat`, no `expect`/`actual`, no timeout inside
    the run; the caller owns the scope. `PropelPackagePurityTest` fails the build if a
    source under `propel/` breaks any of the three.

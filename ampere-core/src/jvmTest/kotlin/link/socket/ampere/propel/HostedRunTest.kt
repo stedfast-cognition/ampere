@@ -1,5 +1,6 @@
 package link.socket.ampere.propel
 
+import com.aallam.openai.api.chat.ChatRole
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -208,6 +209,46 @@ class HostedRunTest {
                 )
             }
         }
+
+    /**
+     * AMPR-522: the host seat is already in the cycle's EXECUTE when it runs a step of its own,
+     * so its prompt used to carry the phase's guidance once for each bracket.
+     */
+    @Test
+    fun `a step's prompt carries the EXECUTE guidance once, whichever seat runs it`() = runBlocking<Unit> {
+        val host = seat(HOST_ID, HOST_ROLE) {
+            planJson(
+                planStep("Decide what to change", null, HOST_ROLE.value),
+                planStep("Say what could go wrong", null, DOER_ROLE.value),
+            )
+        }
+        val doer = seat(DOER_ID, DOER_ROLE) { TOOL_RESULT }
+
+        val run = openRun(host, doer)
+        val result = run.execute()
+        run.close()
+
+        assertEquals(RunStatus.Succeeded, result.status)
+        listOf(host, doer).forEach { seat ->
+            val prompt = seat.stepSystemPrompts().single()
+            assertEquals(
+                1,
+                prompt.split("## Cognitive Phase: EXECUTE").size - 1,
+                "${seat.descriptor.id} is told what EXECUTE is once",
+            )
+        }
+
+        val hostExecuteDepths = door.database.eventStoreQueries.getEventsByRunId(run.runId).executeAsList()
+            .filter { it.source_id == HOST_ID }
+            .mapNotNull { decode(it) as? CognitivePhaseEvent.PhaseExited }
+            .filter { it.exitedPhase == CognitivePhase.EXECUTE }
+            .map { it.nestingDepth }
+        assertEquals(
+            listOf(0, 1),
+            hostExecuteDepths.sorted(),
+            "the host's step is still bracketed inside the cycle's EXECUTE",
+        )
+    }
 
     @Test
     fun `the plan gate can trim a plan, and only the kept steps run`() = runBlocking<Unit> {
@@ -440,6 +481,11 @@ class HostedRunTest {
     ) {
         /** How many PLAN calls this seat was billed for, told by the prompt's own schema. */
         fun planCalls(): Int = transport.prompts.count { it.contains("\"steps\"") }
+
+        /** The system prompt of each reasoning step this seat carried out, told by the step prompt's opening. */
+        fun stepSystemPrompts(): List<String> = transport.requests
+            .filter { request -> request.messages.any { it.content.orEmpty().contains("one step of a plan") } }
+            .map { request -> request.messages.first { it.role == ChatRole.System }.content.orEmpty() }
     }
 
     private fun seat(
