@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import link.socket.ampere.agents.domain.cognition.FileAccessScope
 import link.socket.ampere.agents.domain.cognition.Spark
+import link.socket.ampere.agents.domain.cognition.SparkLifetime
 import link.socket.ampere.agents.domain.cognition.ToolId
 import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.domain.task.TaskId
@@ -48,6 +49,9 @@ data class TaskSpark(
 ) : Spark {
 
     override val name: String = "Task:$taskId"
+
+    override val lifetime: SparkLifetime
+        get() = SparkLifetime.TASK
 
     override val promptContribution: String = buildString {
         appendLine("## Current Task")

@@ -1,5 +1,6 @@
 package link.socket.ampere.propel
 
+import com.aallam.openai.api.chat.ChatRole
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -14,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
+import link.socket.ampere.agents.domain.cognition.Spark
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.MemoryEvent
 import link.socket.ampere.agents.domain.knowledge.Knowledge
@@ -188,6 +190,49 @@ class HostedRunRecallTest {
         val recalls = rows(run.runId).mapNotNull { decode(it) as? MemoryEvent.KnowledgeRecalled }
         assertEquals(0, assertNotNull(recalls.singleOrNull()).resultsFound, "the phase still reports")
     }
+
+    /**
+     * AMPR-524: a seat's own prompt is the same bytes on every call of a run that recalled.
+     *
+     * PERCEIVE runs before RECALL, so this is the case that used to rewrite the whole seat:
+     * the section arrived at character 0 between one call and the next. The spark behind the
+     * charter carries a `## When Planning` section, which used to move whatever followed it.
+     */
+    @Test
+    fun `what a run recalls and the phase it is in leave the front of the seat's prompt alone`() =
+        runBlocking<Unit> {
+            val corpus = FakeCorpus(Recalled(id = "doc-1", title = DOC_TITLE, text = DOC_TEXT, score = 0.9))
+            val host = planningSeat(
+                sparks = listOf(
+                    Spark.fromMarkdown("Role:Uploads", "$ROLE_BODY\n\n## When Planning\n\n$ROLE_PLAN_RULE"),
+                    Spark.fromMarkdown("Consumer:last", LAST_BODY),
+                ),
+            )
+            val doer = seat(DOER_ID, DOER_ROLE) { "thought about it" }
+            val run = openRun(host, doer, RunPolicy(recall = RecallPolicy(sources = listOf(corpus))))
+            run.execute()
+            run.close()
+
+            val systems = host.transport.requests.map { request ->
+                request.messages.first { it.role == ChatRole.System }.content.orEmpty()
+            }
+            assertTrue(systems.any { RECALLED_HEADING !in it }, "a call before RECALL: PERCEIVE's")
+            assertTrue(systems.any { RECALLED_HEADING in it }, "and one after it: PLAN's")
+
+            val fronts = systems.map { it.substringBefore(LAST_BODY, missingDelimiterValue = "") }
+            val front = fronts.first()
+            assertEquals(setOf(front), fronts.toSet(), "one front for every call of the seat")
+
+            val charter = front.indexOf("You are the ${HOST_ROLE.value} of this run.")
+            assertTrue(charter in 0 until front.indexOf(ROLE_BODY), "the charter precedes the role spark: $front")
+
+            val plan = systems.first { ROLE_PLAN_RULE in it }
+            assertTrue(plan.indexOf(LAST_BODY) < plan.indexOf(RECALLED_HEADING), "recall follows the seat: $plan")
+            assertTrue(
+                plan.indexOf(RECALLED_HEADING) < plan.indexOf("### When Planning (Role:Uploads)"),
+                "and the phase's rules follow recall: $plan",
+            )
+        }
 
     /** Scopes are what makes a corpus query a recall, so without them there is none. */
     @Test
@@ -375,8 +420,11 @@ class HostedRunRecallTest {
     }
 
     /** The host seat: plans one tool-less step for the doer, so both seats think. */
-    private fun planningSeat(scopes: Set<String> = setOf(SCOPE)): Seat =
-        seat(HOST_ID, HOST_ROLE, scopes) {
+    private fun planningSeat(
+        scopes: Set<String> = setOf(SCOPE),
+        sparks: List<Spark> = emptyList(),
+    ): Seat =
+        seat(HOST_ID, HOST_ROLE, scopes, sparks) {
             planJson(planStep("Think about the retry policy", null, DOER_ROLE.value))
         }
 
@@ -384,6 +432,7 @@ class HostedRunRecallTest {
         id: String,
         role: RoleId,
         scopes: Set<String> = emptySet(),
+        sparks: List<Spark> = emptyList(),
         answering: () -> String,
     ): Seat {
         val transport = CountingUpstreamLlmClient(
@@ -393,6 +442,7 @@ class HostedRunRecallTest {
             descriptor = HostedAgent(
                 id = id,
                 role = role,
+                sparks = sparks,
                 charter = "You are the ${role.value} of this run.",
                 aiConfiguration = AI_CONFIGURATION,
                 upstreamLlmClient = transport,
@@ -448,7 +498,8 @@ class HostedRunRecallTest {
      */
     private fun recalledSection(prompt: String): String {
         assertTrue(prompt.contains(RECALLED_HEADING), "no recalled section in: $prompt")
-        return prompt.substringAfter(RECALLED_HEADING).substringBefore("# Cognitive Context")
+        // The preamble names the closing marker in a sentence; only the marker has its own line.
+        return prompt.substringAfter(RECALLED_HEADING).substringBefore("\n<<<END DATA>>>")
     }
 
     private fun rows(runId: String): List<EventStore> =
@@ -472,6 +523,10 @@ class HostedRunRecallTest {
         const val DOC_TEXT = "The uploader retries on 503 and gives up on 400"
         const val DOC_SOURCE = "runbooks/uploader.md"
         const val DROPPED_TITLE = "Fourth note"
+
+        const val ROLE_BODY = "You look after uploads."
+        const val ROLE_PLAN_RULE = "Plan the retry before the upload."
+        const val LAST_BODY = "Uploads go to one bucket."
 
         const val LONG_APPROACH = "An approach whose description runs on well past the clip"
         const val LONG_LEARNINGS = "A learning\nsplit over lines\nand far longer than the clip allows"

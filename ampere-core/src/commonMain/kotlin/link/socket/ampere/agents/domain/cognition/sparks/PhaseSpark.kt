@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import link.socket.ampere.agents.domain.cognition.FileAccessScope
 import link.socket.ampere.agents.domain.cognition.Spark
+import link.socket.ampere.agents.domain.cognition.SparkLifetime
 import link.socket.ampere.agents.domain.cognition.ToolId
 
 /**
@@ -46,6 +47,9 @@ sealed class PhaseSpark : Spark {
      */
     open val eligiblePhases: Set<CognitivePhase>
         get() = setOf(phase)
+
+    override val lifetime: SparkLifetime
+        get() = SparkLifetime.PHASE
 
     // PhaseSparks don't restrict tools or file access - they only add context
     override val allowedTools: Set<ToolId>? = null

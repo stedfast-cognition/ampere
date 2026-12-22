@@ -248,9 +248,9 @@ class MarkdownSparkTest {
         assertEquals(baseline, stack.buildSystemPrompt(CognitivePhase.PLAN, preamble = "   \n  "))
     }
 
-    /** AMPR-394: the slot RECALL's findings are rendered into, behind the charter. */
+    /** AMPR-394, moved by AMPR-524: the slot RECALL's findings are rendered into. */
     @Test
-    fun `recalled context renders between the preamble and the stack`() {
+    fun `recalled context renders behind the preamble and the sparks that last the run`() {
         val stack = SparkStack.withAffinity(CognitiveAffinity.ANALYTICAL)
             .push(Spark.fromMarkdown(id = "Consumer:charter", body = "Spark guidance."))
 
@@ -262,13 +262,14 @@ class MarkdownSparkTest {
         val charter = prompt.indexOf("Speak plainly.")
         val recalled = prompt.indexOf("# Recalled context")
         val header = prompt.indexOf("# Cognitive Context")
-        assertTrue(charter in 0 until recalled, "the charter comes first: $prompt")
-        assertTrue(recalled in 0 until header, "then what was recalled: $prompt")
+        val spark = prompt.indexOf("Spark guidance.")
+        assertTrue(charter in 0 until header, "the charter comes first: $prompt")
+        assertTrue(header in 0 until spark, "then the stack: $prompt")
+        assertTrue(spark in 0 until recalled, "then what was recalled: $prompt")
         assertTrue(
-            prompt.substring(recalled, header).contains("---"),
-            "a separator must sit between the section and the header: $prompt",
+            prompt.substring(spark, recalled).contains("---"),
+            "a separator must sit between the stack and the section: $prompt",
         )
-        assertTrue(prompt.endsWith(stack.buildSystemPrompt()), "the stack is unchanged behind both")
     }
 
     @Test
