@@ -107,6 +107,44 @@ class PlanningPromptGoldenTest {
         assertEquals(GOLDEN_OBSERVED_PROMPT, prompt)
     }
 
+    /**
+     * AMPR-527: when the active prompt already carries recall, the whole knowledge block goes,
+     * heading included, and nothing else moves. An empty list would not do: that renders "No
+     * relevant past knowledge available." against a system message that says otherwise.
+     */
+    @Test
+    fun `recall already in the active prompt drops the knowledge block and nothing else`() = runTest {
+        var captured: String? = null
+        val generator = PlanGenerator(
+            AgentLLMService(
+                agentConfiguration = AgentConfiguration(
+                    agentDefinition = WriteCodeAgent,
+                    aiConfiguration = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5),
+                    llmProvider = { sent ->
+                        captured = sent
+                        PLAN_JSON
+                    },
+                ),
+            ),
+        )
+
+        generator.generate(
+            task = GOAL,
+            ideas = listOf(IDEA),
+            agentRole = "Engineer",
+            availableTools = setOf(SEARCH_TOOL),
+            seats = listOf(PLANNER_SEAT, SCOUT_SEAT),
+            relevantKnowledge = listOf(RECALLED),
+            recallInActivePrompt = true,
+        )
+
+        val prompt = captured.orEmpty().substringAfterLast("\n\nUser: ")
+        val expected = GOLDEN_PROMPT.substringBefore("Past Knowledge:") +
+            "Seats and the tools each one owns:" +
+            GOLDEN_PROMPT.substringAfter("Seats and the tools each one owns:")
+        assertEquals(expected, prompt)
+    }
+
     private companion object {
         val EPOCH: Instant = Instant.fromEpochSeconds(0)
 

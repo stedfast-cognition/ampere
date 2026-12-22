@@ -83,8 +83,8 @@ class PlanGenerator(
      *   single-seat case: the prompt and the plan are what they were, and
      *   [availableTools] is the whole tool list.
      * @param relevantKnowledge Past knowledge Recall retrieved for this task. Rendered into
-     *   the prompt by `synthesizeKnowledge`; an empty list renders the no-knowledge block
-     *   and is the only case in which the prompt carries no past experience.
+     *   the prompt by `synthesizeKnowledge`; an empty list renders the no-knowledge block.
+     *   Pass it even when [recallInActivePrompt] keeps it out of this prompt.
      * @param taskFactory Factory function to create domain-specific task objects
      * @param customPromptBuilder Optional custom prompt builder for agent-specific planning.
      *   Its signature is unchanged by AMPR-424: a custom builder is *not* handed
@@ -107,6 +107,13 @@ class PlanGenerator(
      *   immediately after the "work already done" block. A hosted run passes it only on a
      *   cycle that re-entered at PERCEIVE; null, the default, renders nothing and leaves the
      *   prompt byte-identical. Not handed to [customPromptBuilder], as [priorResults] is not.
+     * @param recallInActivePrompt Whether the agent's active prompt, which goes out as this
+     *   call's system message, already carries what Recall found (AMPR-527). True leaves the
+     *   "Past Knowledge" block out, heading included, so each entry is sent once. An empty
+     *   [relevantKnowledge] is not a substitute: it renders "No relevant past knowledge
+     *   available.", which would contradict the system message. False, the default, is every
+     *   caller whose active prompt has no recalled section, and leaves the prompt
+     *   byte-identical. A [customPromptBuilder] is handed [relevantKnowledge] either way.
      * @return A Plan containing sequential steps to accomplish the goal
      */
     suspend fun generate(
@@ -122,6 +129,7 @@ class PlanGenerator(
         priorResults: List<StepOutcome> = emptyList(),
         cycle: Int = 1,
         observed: String? = null,
+        recallInActivePrompt: Boolean = false,
     ): Plan {
         // Handle blank task
         if (task is Task.Blank) {
@@ -130,7 +138,7 @@ class PlanGenerator(
 
         val taskDescription = extractTaskDescription(task)
         val ideaSummary = synthesizeIdeas(ideas)
-        val knowledgeSummary = synthesizeKnowledge(relevantKnowledge)
+        val knowledgeSummary = if (recallInActivePrompt) null else synthesizeKnowledge(relevantKnowledge)
 
         val prompt = customPromptBuilder?.invoke(task, ideas, availableTools, relevantKnowledge)
             ?: buildPlanningPrompt(
@@ -232,6 +240,9 @@ class PlanGenerator(
     /**
      * Builds the planning prompt.
      *
+     * A null [knowledgeSummary] leaves the "Past Knowledge" block out, heading and all: the
+     * caller's active prompt already carries it (AMPR-527).
+     *
      * The "work already done" block (AMPR-424) sits after the knowledge block and
      * before the tools, and only when there is work to report: with [priorResults]
      * empty this function appends nothing there, which is what keeps a first cycle's
@@ -248,7 +259,7 @@ class PlanGenerator(
     private fun buildPlanningPrompt(
         taskDescription: String,
         ideaSummary: String,
-        knowledgeSummary: String,
+        knowledgeSummary: String?,
         agentRole: String,
         availableTools: Set<Tool<*>>,
         seats: List<PlanSeat>,
@@ -263,9 +274,11 @@ class PlanGenerator(
         appendLine("Insights from Perception:")
         appendLine(ideaSummary)
         appendLine()
-        appendLine("Past Knowledge:")
-        appendLine(knowledgeSummary)
-        appendLine()
+        if (knowledgeSummary != null) {
+            appendLine("Past Knowledge:")
+            appendLine(knowledgeSummary)
+            appendLine()
+        }
 
         val completedWork = completedWorkSection(priorResults)
         if (completedWork.isNotEmpty()) {

@@ -555,10 +555,11 @@ internal class RosterHostedRun(
      * RECALL searches for are separate inputs, and the event carries the context RECALL
      * actually ran with.
      *
-     * Two reads, one event, two destinations. The memory half goes to PLAN as
-     * `relevantKnowledge` (AMPR-388); both halves go to every seat's active prompt as
-     * the "# Recalled context" section, so a step dispatched three phases later is
-     * answered by an agent that still knows what the run recalled (AMPR-394).
+     * Two reads, one event, one place in the prompt. Both halves go to every seat's active
+     * prompt as the "# Recalled context" section, so a step dispatched three phases later is
+     * answered by an agent that still knows what the run recalled (AMPR-394). The memory
+     * half is also handed to PLAN as `relevantKnowledge` (AMPR-388), which does not render
+     * it a second time (AMPR-527).
      *
      * Each [link.socket.ampere.memory.RecallSource] is asked once, for at most
      * [RecallPolicy.perSourceLimit] items, and only when the host seat declared scopes
@@ -784,6 +785,15 @@ internal class RosterHostedRun(
         }
     }
 
+    /**
+     * One PLAN call on the host seat.
+     *
+     * The planner is told when the seat's active prompt already carries the "# Recalled
+     * context" section, so what RECALL found is in the call once rather than twice
+     * (AMPR-527). It is read off the seat rather than off [recalled], because a section can
+     * hold a consumer's corpus alone. With no section the planner says it has no past
+     * knowledge, as it always did.
+     */
     private suspend fun generatePlan(cycle: Int, ideas: List<Idea>, observed: String?): Plan =
         host.agent.reasoningUnit.generatePlan(
             task = goal,
@@ -794,6 +804,7 @@ internal class RosterHostedRun(
             cycle = cycle,
             availableTools = planTools,
             observed = observed,
+            recallInActivePrompt = host.agent.recalledContext != null,
         )
 
     /**

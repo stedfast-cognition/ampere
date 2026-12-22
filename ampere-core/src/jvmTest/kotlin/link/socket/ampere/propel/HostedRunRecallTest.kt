@@ -7,6 +7,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -164,6 +165,51 @@ class HostedRunRecallTest {
         }
 
     /**
+     * AMPR-527: each recalled entry is in the PLAN call once, in the system message.
+     *
+     * Two cycles, because the section is set once by RECALL and the planner is asked again:
+     * a later PLAN that forgot the section was there would bring the second copy back.
+     */
+    @Test
+    fun `every PLAN call carries each recalled entry once and in the system message`() = runBlocking<Unit> {
+        storeMemory(approach = MEMORY_APPROACH, learnings = MEMORY_LEARNINGS)
+        val corpus = FakeCorpus(Recalled(id = "doc-1", title = DOC_TITLE, text = DOC_TEXT, score = 0.9))
+        val host = planningSeat()
+        val doer = seat(DOER_ID, DOER_ROLE) { "thought about it" }
+        val run = openRun(host, doer, RunPolicy(cycles = 2, recall = RecallPolicy(sources = listOf(corpus))))
+        run.execute()
+        run.close()
+
+        val plans = host.planCalls()
+        assertEquals(2, plans.size, "one PLAN call per cycle")
+        plans.forEachIndexed { index, (system, user) ->
+            listOf(MEMORY_APPROACH, MEMORY_LEARNINGS, DOC_TITLE, DOC_TEXT).forEach { recalled ->
+                assertEquals(1, system.split(recalled).size - 1, "cycle ${index + 1}, '$recalled' in: $system")
+                assertFalse(recalled in user, "cycle ${index + 1}, '$recalled' is also in: $user")
+            }
+            assertFalse(KNOWLEDGE_BLOCK in user, "cycle ${index + 1} has no knowledge block: $user")
+        }
+    }
+
+    /**
+     * AMPR-527: a section holding only a corpus is still a section, so the planner does not
+     * say beside it that there is no past knowledge.
+     */
+    @Test
+    fun `a run that recalled from its corpus alone is not told it has no past knowledge`() = runBlocking<Unit> {
+        val corpus = FakeCorpus(Recalled(id = "doc-1", title = DOC_TITLE, text = DOC_TEXT, score = 0.9))
+        val host = planningSeat()
+        val doer = seat(DOER_ID, DOER_ROLE) { "thought about it" }
+        val run = openRun(host, doer, RunPolicy(recall = RecallPolicy(sources = listOf(corpus))))
+        run.execute()
+        run.close()
+
+        val (system, user) = host.planCalls().single()
+        assertTrue(DOC_TITLE in recalledSection(system), "the corpus item is in the section: $system")
+        assertFalse(KNOWLEDGE_BLOCK in user, "and nothing in the call contradicts it: $user")
+    }
+
+    /**
      * A run that recalled nothing renders no heading.
      *
      * The event still goes out: "entered and found nothing" and "skipped" are different
@@ -186,6 +232,10 @@ class HostedRunRecallTest {
         assertTrue(
             host.transport.prompts.none { it.contains(RECALLED_HEADING) },
             "nor does any other call of the run",
+        )
+        assertTrue(
+            planPrompt.contains("$KNOWLEDGE_BLOCK\nNo relevant past knowledge available.\n\n"),
+            "and the planner is told so, as before AMPR-527: $planPrompt",
         )
         val recalls = rows(run.runId).mapNotNull { decode(it) as? MemoryEvent.KnowledgeRecalled }
         assertEquals(0, assertNotNull(recalls.singleOrNull()).resultsFound, "the phase still reports")
@@ -417,6 +467,15 @@ class HostedRunRecallTest {
     ) {
         /** The PLAN call's prompt, told by the schema its own prompt asks for. */
         fun planPrompt(): String? = transport.prompts.firstOrNull { it.contains("\"steps\"") }
+
+        /** Every PLAN call in order, as its system message and its user message. */
+        fun planCalls(): List<Pair<String, String>> = transport.requests
+            .map { request ->
+                fun textOf(role: ChatRole) =
+                    request.messages.filter { it.role == role }.joinToString("\n") { it.content.orEmpty() }
+                textOf(ChatRole.System) to textOf(ChatRole.User)
+            }
+            .filter { (_, user) -> "\"steps\"" in user }
     }
 
     /** The host seat: plans one tool-less step for the doer, so both seats think. */
@@ -492,9 +551,8 @@ class HostedRunRecallTest {
     /**
      * The "# Recalled context" section of [prompt], and nothing else.
      *
-     * Sliced rather than searched whole because the PLAN prompt also renders the memory
-     * half as the planner's "Relevant past experiences" (AMPR-388): an assertion over
-     * the whole prompt would pass on that one and prove nothing about this section.
+     * Sliced rather than searched whole because an assertion over the whole prompt would
+     * pass on a copy rendered anywhere in the call and prove nothing about this section.
      */
     private fun recalledSection(prompt: String): String {
         assertTrue(prompt.contains(RECALLED_HEADING), "no recalled section in: $prompt")
@@ -516,6 +574,7 @@ class HostedRunRecallTest {
         const val GOAL_TEXT = "Add a retry to the uploader"
         const val ARC_TASK_TYPE = "arc-capture"
         const val RECALLED_HEADING = "# Recalled context"
+        const val KNOWLEDGE_BLOCK = "Past Knowledge:"
 
         const val MEMORY_APPROACH = "Retried the upload with a capped backoff"
         const val MEMORY_LEARNINGS = "Three attempts was enough; the fourth never helped"

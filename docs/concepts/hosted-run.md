@@ -8,7 +8,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/service/AgentService.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/internal/DefaultAgentService.kt
 related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions]
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Hosted Run
@@ -161,9 +161,14 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     its own.
 12. **RECALL reads twice and reports once.** The host seat's own memory and every
     `RecallSource` the run was given, merged into one `KnowledgeRecalled` through the
-    host's door (AMPR-394). The memory half reaches PLAN as `relevantKnowledge`; both
-    halves reach *every* seat's active prompt as the "# Recalled context" section, so
-    the seat that runs a step three phases later still knows what the run recalled.
+    host's door (AMPR-394). Both halves reach *every* seat's active prompt as the
+    "# Recalled context" section, so the seat that runs a step three phases later still
+    knows what the run recalled. PLAN reads them there too: the memory half is still
+    handed to the planner as `relevantKnowledge`, but `generatePlan` passes
+    `recallInActivePrompt = true` whenever the host seat has the section, and the
+    planner then leaves its own "Past Knowledge" block out, so each recalled entry is
+    in a PLAN call once (AMPR-527). A run that recalled nothing has no section, and its
+    planner is told there is no past knowledge.
     No model call: RECALL is two retrievals and a clip. What it searches *for* and
     which bucket it is scoped *to* are the consumer's (`RecallPolicy.query`,
     `RecallPolicy.taskType`, AMPR-457); the goal is only their default, and the event
@@ -535,11 +540,11 @@ The run does not put itself there — where it is visible is the caller's decisi
 
 ## What RECALL reads, and where it goes
 
-Two reads and two destinations (row H4, AMPR-388 for a, AMPR-394 for b):
+Two reads and one place in the prompt (row H4, AMPR-388 for a, AMPR-394 for b, AMPR-527):
 
 | Half | Query | Reaches |
 |------|-------|---------|
-| The seat's memory | `MemoryContext(taskType = recall.taskType ?: GENERIC, tags = recallScopes, description = recall.query ?: goal)`, through the host seat's `AgentMemoryService` | `PlanGenerator`'s `relevantKnowledge`, **and** the prompt section |
+| The seat's memory | `MemoryContext(taskType = recall.taskType ?: GENERIC, tags = recallScopes, description = recall.query ?: goal)`, through the host seat's `AgentMemoryService` | the prompt section; also `PlanGenerator`'s `relevantKnowledge`, which renders nothing while the section is there |
 | The consumer's corpora | `RecallSource.recall(intent = recall.query ?: goal, scopes = recallScopes, limit = perSourceLimit)`, per source | the prompt section only |
 
 The **query** and the **scope** are separate inputs, and neither is the goal's (AMPR-457).
@@ -739,12 +744,16 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
 - **Publishing a run's own `TaskCreated` before PLAN.** The plan is the first thing
   about a run there is anything to say about, and the lifecycle opens once, on the
   first cycle, *before* the gate — so a plan a person stopped is still on the record.
-- **Reading the section in the PLAN prompt as the only place recall lands.** The PLAN
-  prompt carries recalled memory *twice* and on purpose: once as the planner's own
-  "Relevant past experiences" block with relevance percentages (AMPR-388), and once as
-  the active prompt's "# Recalled context". They are different views for different
-  readers, and an assertion over the whole prompt proves nothing about either — slice
-  the section.
+- **Rendering recall into the planner's own prompt as well as the section.** Until
+  AMPR-527 a PLAN call carried recalled memory twice, and this file called that
+  deliberate: the planner's "Relevant past experiences" block (AMPR-388) beside the
+  active prompt's "# Recalled context" (AMPR-394). Measured, the second copy was about
+  1.7% of a run's cost, paid again on every planning cycle, and it held less than the
+  section: half as many entries, shorter text, and no corpus items. All it added was a
+  relevance percentage, which the section's best-first order already implies, and an
+  approach's text past `titleClip`. Do not drop the duplicate by passing an empty
+  `relevantKnowledge`: the planner would then say "No relevant past knowledge
+  available." under a system message that lists some.
 - **Giving a seat `RecallSource`s and no `recallScopes`.** The sources are never asked:
   a corpus query with no scope is a request for the whole corpus. The scopes live on
   the seat and the sources on the policy because the consumer wires its corpus once per

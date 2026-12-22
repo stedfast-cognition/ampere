@@ -234,7 +234,7 @@ class HostedRunContentOriginTest {
         assertTrue(result.readExternalContent, "every step was Own, but the recall was not")
         val planPrompt = host.transport.prompts.single { it.contains("\"steps\"") }
         assertInsideBlock(planPrompt, "- [external] $MEMORY_APPROACH", "the recalled section")
-        assertInsideBlock(planPrompt, "- [external] Approach: $MEMORY_APPROACH", "the planner's past knowledge")
+        assertEquals(1, planPrompt.split(MEMORY_APPROACH).size - 1, "and nowhere else (AMPR-527): $planPrompt")
     }
 
     @Test
