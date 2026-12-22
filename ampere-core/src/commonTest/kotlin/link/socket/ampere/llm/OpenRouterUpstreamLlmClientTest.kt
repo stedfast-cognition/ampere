@@ -28,6 +28,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
 import link.socket.ampere.domain.ai.model.AIModel_Claude
 import link.socket.ampere.domain.ai.model.AIModel_Gemini
@@ -200,6 +201,27 @@ class OpenRouterUpstreamLlmClientTest {
             ),
             result.served,
         )
+    }
+
+    @Test
+    fun `cached input counts are reported beside the cost`() = runTest {
+        val body = response().replace(
+            "\"total_tokens\": 12,",
+            "\"total_tokens\": 12, \"prompt_tokens_details\": { \"cached_tokens\": 6, \"cache_write_tokens\": 2 },",
+        )
+
+        val served = client(body = body).callDetailed(request, routed).served
+
+        assertEquals(
+            TokenUsage(
+                inputTokens = 9,
+                outputTokens = 3,
+                cacheReadInputTokens = 6,
+                cacheWriteInputTokens = 2,
+            ),
+            served?.usage,
+        )
+        assertEquals(0.00042, served?.estimatedCostUsd)
     }
 
     @Test

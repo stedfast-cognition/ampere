@@ -93,4 +93,41 @@ class ProviderPricingCatalogTest {
             assertEquals(rates.second, firstTier.outputUsdPerMillionTokens, "${key.second} output")
         }
     }
+
+    @Test
+    fun `an Anthropic cache read costs less than full input and a cache write costs more`() = runTest {
+        suspend fun cost(read: Int? = null, write: Int? = null): Double = assertNotNull(
+            ProviderPricingCalculator.estimateUsd(
+                providerId = AIProvider_Anthropic.id,
+                modelId = AIModel_Claude.Opus_5_5.name,
+                inputTokens = 1_000_000,
+                outputTokens = 0,
+                cacheReadInputTokens = read,
+                cacheWriteInputTokens = write,
+            ),
+        )
+
+        val full = cost()
+
+        assertEquals(4.0, full, absoluteTolerance = 0.0000001)
+        assertEquals(full * 0.05, cost(read = 1_000_000), absoluteTolerance = 0.0000001)
+        assertEquals(full * 1.25, cost(write = 1_000_000), absoluteTolerance = 0.0000001)
+    }
+
+    @Test
+    fun `every tier knows its cache read rate and only a priced write exceeds full input`() = runTest {
+        // Rates read 2026-12-21. OpenAI before gpt-5.6 and Google publish no charge for a write.
+        BundledProviderPricingCatalog.load().entries.forEach { entry ->
+            entry.tiers.forEach { tier ->
+                val read = assertNotNull(tier.cacheReadUsdPerMillionTokens, "${entry.modelId} cache read")
+                assertTrue(read < tier.inputUsdPerMillionTokens, "${entry.modelId} cache read is a discount")
+                tier.cacheWriteUsdPerMillionTokens?.let { write ->
+                    assertTrue(write > tier.inputUsdPerMillionTokens, "${entry.modelId} cache write is a surcharge")
+                }
+                if (entry.providerId == AIProvider_Anthropic.id) {
+                    assertNotNull(tier.cacheWriteUsdPerMillionTokens, "${entry.modelId} cache write")
+                }
+            }
+        }
+    }
 }

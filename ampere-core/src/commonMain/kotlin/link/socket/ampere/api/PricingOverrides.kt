@@ -56,11 +56,15 @@ class ModelPricingBuilder internal constructor(
         maxInputTokens: Int? = null,
         inputUsdPerMillionTokens: Double,
         outputUsdPerMillionTokens: Double,
+        cacheReadUsdPerMillionTokens: Double? = null,
+        cacheWriteUsdPerMillionTokens: Double? = null,
     ) {
         val tier = PricingTier(
             maxInputTokens = maxInputTokens,
             inputUsdPerMillionTokens = inputUsdPerMillionTokens,
             outputUsdPerMillionTokens = outputUsdPerMillionTokens,
+            cacheReadUsdPerMillionTokens = cacheReadUsdPerMillionTokens,
+            cacheWriteUsdPerMillionTokens = cacheWriteUsdPerMillionTokens,
         )
         validatePricingTier(tier)
         tiers += tier
@@ -105,5 +109,11 @@ internal fun validatePricingTier(tier: PricingTier) {
     }
     require(tier.outputUsdPerMillionTokens >= 0.0) {
         "Pricing tier outputUsdPerMillionTokens cannot be negative."
+    }
+    require(tier.cacheReadUsdPerMillionTokens == null || tier.cacheReadUsdPerMillionTokens >= 0.0) {
+        "Pricing tier cacheReadUsdPerMillionTokens cannot be negative."
+    }
+    require(tier.cacheWriteUsdPerMillionTokens == null || tier.cacheWriteUsdPerMillionTokens >= 0.0) {
+        "Pricing tier cacheWriteUsdPerMillionTokens cannot be negative."
     }
 }

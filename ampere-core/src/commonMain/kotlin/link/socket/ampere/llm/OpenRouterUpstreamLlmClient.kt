@@ -19,6 +19,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import link.socket.ampere.agents.domain.reasoning.TokenUsageExtractor
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
@@ -39,7 +40,8 @@ import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
  *   asks for routing metadata (`X-OpenRouter-Metadata: enabled`) so the
  *   response names the host that served it;
  * - returns a [ServedBy] naming the maker in `providerId`, `openrouter` in
- *   `via`, the reported cost, and `openrouter:<host>` as the routing reason;
+ *   `via`, the reported cost, and `openrouter:<host>` as the routing reason,
+ *   plus the token counts when the response breaks out cached input;
  * - when [OpenRouterRoutingPolicy.pinToMaker] is set, fails closed with
  *   [UpstreamHostMismatchException] if the response names another host or
  *   none. The prompt has already left by then; the caller must learn that.
@@ -151,6 +153,7 @@ class OpenRouterUpstreamLlmClient(
             served = ServedBy(
                 providerId = makerId,
                 modelId = model.name,
+                usage = TokenUsageExtractor.cachedUsageFromOpenAiEnvelope(envelope),
                 estimatedCostUsd = reportedCost(envelope),
                 routingReason = host?.let { "$VIA:$it" },
                 via = VIA,

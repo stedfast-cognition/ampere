@@ -2,6 +2,7 @@ package link.socket.ampere.api
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
@@ -194,5 +195,53 @@ class PricingApiTest {
         assertEquals(0.002, assertNotNull(estimate.usage.estimatedCost), absoluteTolerance = 0.0000001)
         assertEquals(1.0, estimate.appliedTier.inputUsdPerMillionTokens)
         assertEquals(3, estimate.version.version)
+    }
+
+    @Test
+    fun `a consumer's cache rates reach the estimate`() = runTest {
+        val overrides = PricingOverridesBuilder().apply {
+            model("self-hosted", "mixtral-enterprise") {
+                tier(
+                    inputUsdPerMillionTokens = 2.0,
+                    outputUsdPerMillionTokens = 4.0,
+                    cacheReadUsdPerMillionTokens = 0.5,
+                    cacheWriteUsdPerMillionTokens = 3.0,
+                )
+            }
+        }.build()
+        val service = DefaultPricingService(
+            overrides = overrides,
+            bundledCatalogLoader = {
+                ProviderPricingCatalog(version = 1, currency = "USD", entries = emptyList())
+            },
+        )
+
+        val estimate = service.estimate(
+            providerId = "self-hosted",
+            modelId = "mixtral-enterprise",
+            usage = TokenUsage(
+                inputTokens = 1_000,
+                outputTokens = 100,
+                cacheReadInputTokens = 600,
+                cacheWriteInputTokens = 200,
+            ),
+        ).getOrThrow()
+
+        // 200 at $2 + 600 at $0.50 + 200 at $3 + 100 out at $4.
+        assertEquals(0.0017, assertNotNull(estimate?.usage?.estimatedCost), absoluteTolerance = 0.0000001)
+        assertEquals(0.5, estimate?.appliedTier?.cacheReadUsdPerMillionTokens)
+    }
+
+    @Test
+    fun `a negative cache rate is refused`() {
+        assertFailsWith<IllegalArgumentException> {
+            PricingOverridesBuilder().model("openai", "gpt-4.1") {
+                tier(
+                    inputUsdPerMillionTokens = 2.0,
+                    outputUsdPerMillionTokens = 8.0,
+                    cacheReadUsdPerMillionTokens = -0.1,
+                )
+            }
+        }
     }
 }

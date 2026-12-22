@@ -40,6 +40,8 @@ interface PricingService {
      * Estimate token cost using the effective pricing data set.
      *
      * Returns null when the model is unknown or token counts are unavailable.
+     * Cached input tokens are priced at the tier's cache rates where it has them,
+     * and at the full input rate where it does not.
      */
     suspend fun estimate(request: PricingEstimateRequest): Result<PricingEstimateResult?>
 

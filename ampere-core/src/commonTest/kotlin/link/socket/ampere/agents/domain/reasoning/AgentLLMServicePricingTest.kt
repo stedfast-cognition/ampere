@@ -34,8 +34,8 @@ class AgentLLMServicePricingTest {
                 inputTokens = 1_000,
                 outputTokens = 500,
             ),
-            estimateUsd = { _, _, inputTokens, outputTokens ->
-                if (inputTokens == 1_000 && outputTokens == 500) 0.006 else null
+            estimateUsd = { _, _, usage ->
+                if (usage.inputTokens == 1_000 && usage.outputTokens == 500) 0.006 else null
             },
         )
 
@@ -52,7 +52,7 @@ class AgentLLMServicePricingTest {
                 outputTokens = 500,
                 estimatedCost = 0.42,
             ),
-            estimateUsd = { _, _, _, _ -> null },
+            estimateUsd = { _, _, _ -> null },
         )
 
         assertEquals(0.42, usage.estimatedCost)
