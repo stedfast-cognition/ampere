@@ -80,6 +80,10 @@ import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
  * }
  * ```
  *
+ * As written, neither side is told where the stable part of the system prompt
+ * ends. When `direct` caches up to it, override [callWithPromptBoundary] the
+ * same way and pass the boundary on.
+ *
  * Non-streaming, like the seam it implements.
  *
  * @param policy Which hosts may serve the call.

@@ -20,6 +20,7 @@ import link.socket.ampere.agents.domain.cognition.CognitiveAffinity
 import link.socket.ampere.agents.domain.cognition.FileAccessScope
 import link.socket.ampere.agents.domain.cognition.Spark
 import link.socket.ampere.agents.domain.cognition.SparkStack
+import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.agents.domain.cognition.ToolId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.cognition.sparks.PhaseSparkManager
@@ -229,9 +230,17 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
      * sparks, the currently-active phase guidance, and what it recalled for this work.
      */
     val currentSystemPrompt: String
+        get() = currentSystemPromptParts.text
+
+    /**
+     * [currentSystemPrompt] with the end of the part that lasts the run marked (AMPR-525),
+     * for a model call whose transport can cache up to it. Rebuilt on every read, like
+     * [currentSystemPrompt].
+     */
+    val currentSystemPromptParts: SystemPrompt
         get() {
             ensureSparkStackInitialized()
-            return sparkStack.buildSystemPrompt(
+            return sparkStack.renderSystemPrompt(
                 currentPhase = currentCognitivePhase,
                 recalledContext = recalledContext,
             )

@@ -4,6 +4,7 @@ import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import kotlinx.coroutines.CancellationException
+import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.agents.domain.routing.capability.CostPolicy
 import link.socket.ampere.agents.domain.routing.capability.ModelDescriptor
 import link.socket.ampere.agents.domain.routing.capability.ModelDescriptorRegistry
@@ -190,6 +191,30 @@ class DispatchingUpstreamLlmClient(
                 )
         } else {
             bundled.callDetailed(request, configuration)
+        }
+    }
+
+    /**
+     * Dispatches exactly as [call] and hands the chosen side [systemPrompt]
+     * (AMPR-525), for the reason [callDetailed] forwards: a consumer's proxy
+     * injected as [bundled] would otherwise never be told where the stable part
+     * of the prompt ends.
+     */
+    override suspend fun callWithPromptBoundary(
+        request: ChatCompletionRequest,
+        configuration: AIConfiguration,
+        systemPrompt: SystemPrompt,
+    ): UpstreamCompletion {
+        val localClient = local
+
+        return if (isLocalModel(configuration.model.name)) {
+            localClient?.callWithPromptBoundary(request, configuration, systemPrompt)
+                ?: throw LocalEngineNotBoundException(
+                    providerId = configuration.provider.id,
+                    modelId = configuration.model.name,
+                )
+        } else {
+            bundled.callWithPromptBoundary(request, configuration, systemPrompt)
         }
     }
 

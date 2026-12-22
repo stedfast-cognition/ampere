@@ -13,6 +13,7 @@ import kotlinx.datetime.Clock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import link.socket.ampere.agents.config.AgentConfiguration
+import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.agents.domain.event.EventId
 import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
@@ -116,6 +117,10 @@ class AgentLLMService(
      * the LLM payload at the moment of the call (not at construction). Returning
      * `null` from the provider — or omitting it entirely — leaves [systemMessage]
      * unchanged.
+     *
+     * A string says nothing about which part of it lasts, so the transport is told that
+     * nothing does. A caller that renders a spark stack passes
+     * [activeSystemPromptProvider] instead; passing both is refused.
      */
     private val activePromptProvider: (() -> String?)? = null,
     /**
@@ -144,7 +149,20 @@ class AgentLLMService(
      * on [AgentConfiguration] short-circuits before this client runs.
      */
     private val upstreamLlmClient: UpstreamLlmClient? = agentConfiguration.upstreamLlmClient,
+    /**
+     * [activePromptProvider] for a prompt that knows where its stable part ends
+     * (AMPR-525). Evaluated at call time in the same way and joined to the call site's
+     * system message in the same way; the boundary goes to the transport through
+     * [UpstreamLlmClient.callWithPromptBoundary].
+     */
+    private val activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
 ) {
+
+    init {
+        require(activePromptProvider == null || activeSystemPromptProvider == null) {
+            "Pass activePromptProvider or activeSystemPromptProvider, not both: a call has one active prompt"
+        }
+    }
 
     private val logger: Logger = logWith("AgentLLMService")
 
@@ -205,7 +223,8 @@ class AgentLLMService(
         maxTokens: Int = DEFAULT_MAX_TOKENS,
         routingContext: RoutingContext? = null,
     ): LlmCallResult {
-        val effectiveSystemMessage = applyActivePromptProvider(systemMessage)
+        val systemPrompt = applyActivePrompt(systemMessage)
+        val effectiveSystemMessage = systemPrompt.text
 
         // Route through custom provider if configured (takes precedence over relay)
         agentConfiguration.llmProvider?.let { provider ->
@@ -421,7 +440,8 @@ class AgentLLMService(
         var upstreamCompletion: UpstreamCompletion? = null
         val upstream = try {
             withContext(ioDispatcher) {
-                client.callDetailed(request, effectiveConfig).also { upstreamCompletion = it }
+                client.callWithPromptBoundary(request, effectiveConfig, systemPrompt)
+                    .also { upstreamCompletion = it }
             }
         } catch (cancellation: CancellationException) {
             // AMPR-242: cancellation must still settle a cost record. `NonCancellable` is
@@ -851,10 +871,25 @@ class AgentLLMService(
     private fun elapsedMillisSince(startedAt: kotlinx.datetime.Instant): Long =
         (Clock.System.now() - startedAt).inWholeMilliseconds
 
-    private fun applyActivePromptProvider(systemMessage: String): String {
-        val provider = activePromptProvider ?: return systemMessage
-        val activePrompt = provider.invoke()?.takeIf { it.isNotBlank() } ?: return systemMessage
-        return if (systemMessage.isBlank()) activePrompt else "$activePrompt\n\n$systemMessage"
+    /**
+     * The call's whole system prompt: the active prompt, then [systemMessage].
+     *
+     * [systemMessage] always lands in the changing part, because it differs by call site, and
+     * so does an active prompt that came as a bare string: only the stack that rendered a
+     * prompt can say which of it lasts.
+     */
+    private fun applyActivePrompt(systemMessage: String): SystemPrompt {
+        val activePrompt = (
+            activeSystemPromptProvider?.invoke()
+                ?: activePromptProvider?.invoke()?.let { SystemPrompt(stable = "", changing = it) }
+            )
+            ?.takeIf { it.text.isNotBlank() }
+            ?: return SystemPrompt(stable = "", changing = systemMessage)
+        return if (systemMessage.isBlank()) {
+            activePrompt
+        } else {
+            activePrompt.copy(changing = "${activePrompt.changing}\n\n$systemMessage")
+        }
     }
 
     private fun resolveCustomModelId(): String =

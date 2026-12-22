@@ -85,8 +85,9 @@ class SparkStack private constructor(
      *    [SparkLifetime.PHASE], each with its own role label, contribution and phase section
      *
      * Everything up to and including 3 is the same bytes whatever [currentPhase],
-     * [recalledContext] and per-call sparks are. A `---` separates the parts, and a part with
-     * nothing to say writes neither text nor rule.
+     * [recalledContext] and per-call sparks are; [renderSystemPrompt] returns the same prompt
+     * with that boundary marked. A `---` separates the parts, and a part with nothing to say
+     * writes neither text nor rule.
      *
      * Brute-force composition — every spark on the stack contributes; nothing is dropped or
      * overridden. Within one of the groups above, later sparks appear later in the prompt.
@@ -109,9 +110,39 @@ class SparkStack private constructor(
         currentPhase: CognitivePhase? = null,
         preamble: String? = null,
         recalledContext: String? = null,
-    ): String = buildString {
-        val (runSparks, callSparks) = sparks.partition { it.lifetime == SparkLifetime.RUN }
+    ): String = renderSystemPrompt(
+        currentPhase = currentPhase,
+        preamble = preamble,
+        recalledContext = recalledContext,
+    ).text
 
+    /**
+     * [buildSystemPrompt]'s prompt in two parts (AMPR-525): [SystemPrompt.stable] is its parts
+     * 1 to 3, [SystemPrompt.changing] everything behind them, and [SystemPrompt.text] exactly
+     * what [buildSystemPrompt] returns for the same arguments.
+     *
+     * [SystemPrompt.stable] is the same bytes for every [currentPhase], [recalledContext] and
+     * set of [SparkLifetime.TASK] and [SparkLifetime.PHASE] sparks. It moves when the affinity,
+     * the [preamble] or the [SparkLifetime.RUN] sparks do.
+     *
+     * @param currentPhase As [buildSystemPrompt].
+     * @param preamble As [buildSystemPrompt].
+     * @param recalledContext As [buildSystemPrompt].
+     */
+    fun renderSystemPrompt(
+        currentPhase: CognitivePhase? = null,
+        preamble: String? = null,
+        recalledContext: String? = null,
+    ): SystemPrompt {
+        val (runSparks, callSparks) = sparks.partition { it.lifetime == SparkLifetime.RUN }
+        return SystemPrompt(
+            stable = renderStablePart(runSparks, preamble),
+            changing = renderChangingPart(runSparks, callSparks, currentPhase, recalledContext),
+        )
+    }
+
+    /** Takes no phase, recall or per-call spark, so nothing that changes can reach it. */
+    private fun renderStablePart(runSparks: List<Spark>, preamble: String?): String = buildString {
         if (!preamble.isNullOrBlank()) {
             appendLine(preamble.trim())
             appendLine()
@@ -136,7 +167,14 @@ class SparkStack private constructor(
         for (spark in runSparks) {
             appendPart(spark.promptContribution)
         }
+    }
 
+    private fun renderChangingPart(
+        runSparks: List<Spark>,
+        callSparks: List<Spark>,
+        currentPhase: CognitivePhase?,
+        recalledContext: String?,
+    ): String = buildString {
         appendPart(recalledContext?.trim())
 
         if (currentPhase != null) {
