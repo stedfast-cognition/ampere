@@ -16,7 +16,7 @@ import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
  * - **Immutable push/pop**: Operations return new stacks rather than mutating
  *   in place, enabling safe concurrency and easy undo
  * - **Prompt composition**: The system prompt is built by concatenating
- *   affinity + all Spark contributions
+ *   affinity + all Spark contributions, what lasts the run first
  * - **Capability narrowing**: Tool access is the intersection of all Spark
  *   constraints; file access uses intersection for read/write and union for
  *   forbidden patterns
@@ -70,34 +70,39 @@ class SparkStack private constructor(
     /**
      * Builds the complete system prompt from the affinity and all Spark contributions.
      *
-     * The prompt is structured as:
-     * 0. The caller's [preamble] and a horizontal rule, when one is given
-     * 1. The caller's [recalledContext] and a horizontal rule, when one is given
-     * 2. Affinity header and prompt fragment
-     * 3. Effective role label (concatenated across the stack), if any spark contributes one
-     * 4. Each Spark's [Spark.promptContribution], separated by horizontal rules
-     * 5. For each Spark, its [Spark.phaseContributions] entry for [currentPhase] when present
+     * What lasts the run is rendered ahead of what changes under it (AMPR-524), because a
+     * provider caches a prompt only up to the first byte that differs from an earlier one:
+     *
+     * 1. The caller's [preamble], when one is given
+     * 2. Affinity header, the role label of the sparks that last the run, and the affinity's
+     *    prompt fragment
+     * 3. The [Spark.promptContribution] of every [SparkLifetime.RUN] spark, in stack order
+     * 4. The caller's [recalledContext], when one is given
+     * 5. The [Spark.phaseContributions] entry for [currentPhase] of each of those same sparks,
+     *    in stack order, under a `### When <Phase> (<spark name>)` heading: the section no
+     *    longer sits beside the spark it belongs to, so the heading says whose it is
+     * 6. The sparks that belong to the call, [SparkLifetime.TASK] and then
+     *    [SparkLifetime.PHASE], each with its own role label, contribution and phase section
+     *
+     * Everything up to and including 3 is the same bytes whatever [currentPhase],
+     * [recalledContext] and per-call sparks are. A `---` separates the parts, and a part with
+     * nothing to say writes neither text nor rule.
      *
      * Brute-force composition — every spark on the stack contributes; nothing is dropped or
-     * overridden. Later sparks appear later in the prompt (closer to the user message).
+     * overridden. Within one of the groups above, later sparks appear later in the prompt.
      *
      * @param currentPhase Optional cognitive phase. When non-null, each spark's per-phase
-     *   contribution for that phase is appended after its base contribution. When null,
-     *   only base contributions are included.
+     *   contribution for that phase is included. When null, only base contributions are.
      * @param preamble Optional caller-owned text rendered trimmed, ahead of everything the
      *   stack contributes, followed by a `---` separator. This is the slot for a consumer's
      *   own charter: a host that must speak first does not have to concatenate around the
      *   cognitive-context header, and so cannot get the separators wrong. Null or blank
      *   leaves the prompt byte-for-byte what it would be without the parameter.
-     * @param recalledContext Optional caller-owned text rendered the same way, between the
-     *   [preamble] and everything the stack contributes. The slot for what RECALL found
-     *   (AMPR-394): it belongs ahead of the stack because it is a fact about *this* piece
-     *   of work rather than part of who the agent is, and behind [preamble] because a
-     *   charter that had to speak first still does. A caller that stacks its charter as a
-     *   spark instead — which is what a hosted run does, so the charter is on the record
-     *   as a `SparkAppliedEvent` — gets the section ahead of that charter, because the
-     *   whole stack is behind this. Null or blank leaves the prompt byte-for-byte what it
-     *   would be without the parameter.
+     * @param recalledContext Optional caller-owned text rendered trimmed. The slot for what
+     *   RECALL found (AMPR-394): a fact about *this* piece of work rather than part of who
+     *   the agent is, so it is kept apart from the sparks and rendered behind the ones that
+     *   last the run. Null or blank leaves the prompt byte-for-byte what it would be without
+     *   the parameter.
      * @return The complete system prompt as markdown
      */
     fun buildSystemPrompt(
@@ -105,15 +110,10 @@ class SparkStack private constructor(
         preamble: String? = null,
         recalledContext: String? = null,
     ): String = buildString {
+        val (runSparks, callSparks) = sparks.partition { it.lifetime == SparkLifetime.RUN }
+
         if (!preamble.isNullOrBlank()) {
             appendLine(preamble.trim())
-            appendLine()
-            appendLine("---")
-            appendLine()
-        }
-
-        if (!recalledContext.isNullOrBlank()) {
-            appendLine(recalledContext.trim())
             appendLine()
             appendLine("---")
             appendLine()
@@ -124,34 +124,54 @@ class SparkStack private constructor(
         appendLine()
         appendLine("**Affinity:** ${affinity.name}")
 
-        val effectiveRole = effectiveAgentRole()
-        if (effectiveRole != null) {
-            appendLine("**Role:** $effectiveRole")
+        // Only the run's sparks: a phase spark's role fragment up here would change the
+        // header, and so everything behind it, at every phase.
+        val runRole = roleLabel(runSparks)
+        if (runRole != null) {
+            appendLine("**Role:** $runRole")
         }
         appendLine()
         appendLine(affinity.promptFragment)
 
-        // Add each Spark's contribution
-        for (spark in sparks) {
-            appendLine()
-            appendLine("---")
-            appendLine()
-            if (spark.promptContribution.isNotBlank()) {
-                appendLine(spark.promptContribution)
-            }
-            if (currentPhase != null) {
-                val phaseSection = spark.phaseContributions[currentPhase]
-                if (!phaseSection.isNullOrBlank()) {
-                    if (spark.promptContribution.isNotBlank()) {
-                        appendLine()
-                    }
-                    appendLine("### When ${phaseHeader(currentPhase)}")
-                    appendLine()
-                    appendLine(phaseSection)
-                }
+        for (spark in runSparks) {
+            appendPart(spark.promptContribution)
+        }
+
+        appendPart(recalledContext?.trim())
+
+        if (currentPhase != null) {
+            for (spark in runSparks) {
+                appendPart(spark.phaseSection(currentPhase, heading = "${phaseHeading(currentPhase)} (${spark.name})"))
             }
         }
+
+        // Stable sort: stack order holds among sparks of one lifetime.
+        for (spark in callSparks.sortedBy { it.lifetime }) {
+            appendPart(
+                listOfNotNull(
+                    roleLabel(listOf(spark))?.let { "**Role:** $it" },
+                    spark.promptContribution.takeIf { it.isNotBlank() },
+                    currentPhase?.let { spark.phaseSection(it, heading = phaseHeading(it)) },
+                ).joinToString("\n\n"),
+            )
+        }
     }
+
+    /** Appends [text] behind a horizontal rule, or nothing at all when there is no text. */
+    private fun StringBuilder.appendPart(text: String?) {
+        if (text.isNullOrBlank()) return
+        appendLine()
+        appendLine("---")
+        appendLine()
+        appendLine(text)
+    }
+
+    private fun Spark.phaseSection(phase: CognitivePhase, heading: String): String? =
+        phaseContributions[phase]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { section -> "$heading\n\n$section" }
+
+    private fun phaseHeading(phase: CognitivePhase): String = "### When ${phaseHeader(phase)}"
 
     private fun phaseHeader(phase: CognitivePhase): String = when (phase) {
         CognitivePhase.PERCEIVE -> "Perceiving"
@@ -168,12 +188,17 @@ class SparkStack private constructor(
      * Sparks that don't contribute a role are skipped. Returns null when no Spark
      * contributes a role. Example: a Cooking spark stacked on a Project Management
      * spark yields "Project Manager + Cooking Domain".
+     *
+     * This is the whole stack's label. [buildSystemPrompt]'s header carries only the
+     * [SparkLifetime.RUN] fragments, and renders a per-call spark's beside that spark.
      */
-    fun effectiveAgentRole(): String? {
-        val fragments = sparks.mapNotNull { it.agentRole?.takeIf { role -> role.isNotBlank() } }
-        if (fragments.isEmpty()) return null
-        return fragments.joinToString(" + ")
-    }
+    fun effectiveAgentRole(): String? = roleLabel(sparks)
+
+    private fun roleLabel(contributors: List<Spark>): String? =
+        contributors
+            .mapNotNull { it.agentRole?.takeIf { role -> role.isNotBlank() } }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(" + ")
 
     /**
      * Union of every Spark's [Spark.requestedToolIds]. Use this when deciding which

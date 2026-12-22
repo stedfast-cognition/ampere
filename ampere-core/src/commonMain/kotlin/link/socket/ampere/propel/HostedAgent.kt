@@ -40,9 +40,9 @@ import link.socket.ampere.roster.RoleId
  *   widen: a tool no spark's `allowedTools` admits is unreachable for this seat even
  *   when its role declares it (AMPR-400). `Spark.fromMarkdown` (AMPR-392) is how a
  *   consumer turns its own `.spark.md` catalog into these.
- * @property charter What this seat is for, in words, prepended to its system prompt
- *   ahead of the cognitive-context header. Null declares none and the prompt is
- *   exactly what the spark stack builds.
+ * @property charter What this seat is for, in words, stacked as its first spark: behind
+ *   the cognitive-context header and ahead of every one of [sparks]. Null declares none
+ *   and the prompt is exactly what [sparks] build.
  * @property aiConfiguration The provider and model this seat's calls default to. A
  *   [cognitiveRelay] overrides it per call; the seat's
  *   [RoleConfig.execution][link.socket.ampere.roster.RoleConfig.execution] reaches

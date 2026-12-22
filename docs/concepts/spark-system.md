@@ -11,7 +11,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/definition/AutonomousAgent.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/definition/SparkBasedAgent.kt
 related: [PropelLoop, CognitiveRelay, PlugPermissions, CognitionTrace, HostedRun]
-last_verified: 2026-10-15
+last_verified: 2026-12-21
 ---
 
 > **2026-05-17 (AMPR-165):** Declarative `.spark.md` documents now use JSON
@@ -25,11 +25,18 @@ last_verified: 2026-10-15
 > with env-var interpolation for `repositoryRoot`. The old `RoleSpark` Kotlin
 > singleton hierarchy has been removed.
 
+> **2026-12-21 (AMPR-524):** `buildSystemPrompt` renders what lasts the run first, so a
+> provider can cache it: header, the base text of every spark that lasts the run,
+> `recalledContext`, those sparks' sections for the current phase, then the sparks that
+> belong to the call. A spark says which it is through `Spark.lifetime` (`SparkLifetime`:
+> `RUN` by default, `TASK` on `TaskSpark`, `PHASE` on every `PhaseSpark`). Phase sections
+> are gathered, so each heading names its spark (`### When Planning (Role:Code)`), and a
+> spark with nothing to say writes no `---`. See **The order the prompt is rendered in**.
+
 > **2026-10-11 (AMPR-394):** `SparkStack.buildSystemPrompt` takes a second
-> caller-owned slot beside `preamble`: `recalledContext`, rendered between the
-> `preamble` and the cognitive-context header, each behind its own `---`. A hosted run
-> stacks its charter as a spark rather than as a preamble, so there the section renders
-> ahead of the charter — everything the stack contributes is behind both slots.
+> caller-owned slot beside `preamble`: `recalledContext`. It was rendered ahead of the
+> whole stack, a hosted seat's charter included, until AMPR-524 (above) moved it behind
+> the sparks that last the run.
 > `AutonomousAgent` holds the text in an `internal var recalledContext` that
 > `currentSystemPrompt` passes through — a `var` for the same reason
 > `currentCognitivePhase` is one, because the prompt is rebuilt per call and what the
@@ -100,7 +107,11 @@ remain shareable as `.spark.md` artifacts:
 
 - **Always-on prompt content** — markdown via `promptContribution`.
 - **Per-phase prompt sections** — `phaseContributions: Map<CognitivePhase, String>`
-  whose entry for the current phase is appended after the base contribution.
+  whose entry for the current phase is rendered behind the sparks that last the run,
+  under a heading that names the spark.
+- **Lifetime** — `lifetime: SparkLifetime`, `RUN` unless overridden: whether the
+  contribution lasts the run or belongs to the task or phase in hand, which decides
+  where it is rendered.
 - **Role label fragment** — optional `agentRole` (e.g. `"Cooking Domain"`)
   concatenated across the stack into the agent's effective role.
 - **Tool requests (additive)** — `requestedToolIds: Set<ToolId>`, unioned
@@ -222,6 +233,25 @@ The frontmatter map is flat `Map<String, String>` on purpose: it is not the
 typed `SparkFrontmatter` schema, and the public entry deliberately says less
 than a bundled `.spark.md` can. The manager's `declarativeSparks` gate does not apply to it.
 
+### The order the prompt is rendered in
+
+`SparkStack.buildSystemPrompt(currentPhase, preamble, recalledContext)` renders, each part
+after the header behind a `---`:
+
+1. `preamble`, then the `# Cognitive Context` header: affinity, the role label of the
+   `RUN` sparks, the affinity's fragment.
+2. `promptContribution` of every `RUN` spark, in stack order.
+3. `recalledContext`.
+4. The current phase's section of each `RUN` spark, in stack order, under
+   `### When <Phase> (<spark name>)`.
+5. The `TASK` sparks, then the `PHASE` sparks. Each is one part: its own `**Role:**` line,
+   its contribution, and its phase section under a plain `### When <Phase>`.
+
+A provider caches a prompt only up to the first byte that differs from an earlier one, so
+1 and 2 are kept free of anything that changes during a run: they are the same bytes at
+all six phases, with or without recall, whatever the task. That holds only while the set
+of `RUN` sparks does — pushing or popping one mid-run changes them.
+
 `SparkStack.buildSystemPrompt(currentPhase, preamble)` renders a trimmed
 `preamble` plus a `---` separator ahead of the cognitive-context header, so a
 host that must speak first does not concatenate around the header and cannot
@@ -254,7 +284,7 @@ exceed parent permissions, so adding a Spark is monotone safe.
 
 - `agents/domain/cognition/Spark.kt` — the interface; not sealed (subpackages need to extend). Its companion carries `fromMarkdown`, the public markdown entry.
 - `agents/domain/cognition/MarkdownSpark.kt` — the `Spark` a markdown body becomes, plus `splitMarkdownSparkBody`: the one definition of the `## When <Phase>` heading rules.
-- `agents/domain/cognition/SparkStack.kt` — composition; `buildSystemPrompt(phase, preamble)` concatenates every spark's contribution plus its per-phase section; `effectiveAgentRole()` concatenates role fragments; `effectiveRequestedTools()` unions; `effectiveAllowedTools()` intersects; intersection-then-union semantics for file access.
+- `agents/domain/cognition/SparkStack.kt` — composition; `buildSystemPrompt(phase, preamble, recalledContext)` concatenates every spark's contribution and per-phase section, what lasts the run first; `effectiveAgentRole()` concatenates role fragments; `effectiveRequestedTools()` unions; `effectiveAllowedTools()` intersects; intersection-then-union semantics for file access.
 - `agents/domain/cognition/FileAccessScope.kt` — read/write/forbidden patterns, the pure-`commonMain` glob matcher (`matches`), the gate (`allowsRead` / `allowsWrite` / `forbiddingPattern`), and subsumption-aware `intersect`.
 - `agents/domain/cognition/CognitiveAffinity.kt` — Spark selection signals.
 - `agents/domain/cognition/sparks/ProjectSpark.kt`, `AmpereProjectSpark.kt` — project-level context; `ProjectSpark.kt` also adapts `"project"` fixtures and resolves env-var interpolation.
@@ -301,11 +331,13 @@ exceed parent permissions, so adding a Spark is monotone safe.
 - **The `## When <Phase>` heading rules have one definition.** `Spark.fromMarkdown` owns them and `SparkParser.extractPhaseSections` delegates to it, so a consumer's `.spark.md` and a bundled fixture split identically. A second splitter — in the parser, in a consumer, in a test helper — is the drift this was built to close (AMPR-392).
 - **A markdown spark narrows nothing.** `MarkdownSpark.allowedTools` and `fileAccessScope` are `null`, always. `requestedToolIds` from a `tools` key is a request, not a grant. A public factory that let a caller's prose set an allow-list would hand a consumer a widening lever, since nothing above it in the stack vetoes.
 - **Sparks are pure data.** No Kotlin lambdas on the `Spark` interface — behavioral guidance is expressed as markdown in `promptContribution` / `phaseContributions`, interpreted by the LLM. This is what makes a `.spark.md` file a complete, shareable unit of customization.
+- **What lasts the run is rendered first, and nothing that changes is rendered ahead of it.** The text up to `recalledContext` is byte-identical at every phase, with and without recall, and with different tasks (AMPR-524). Anything new `buildSystemPrompt` renders that varies by phase, task, call or recall goes behind the `RUN` sparks; that includes the header, which is why a phase spark's `agentRole` is rendered beside that spark and not in the `**Role:**` line at the top. `SparkStackPromptOrderTest` pins it.
+- **A spark declares its lifetime; the stack never tests for its type.** `SparkStack` reads `Spark.lifetime` only, so a consumer's own per-call spark is placed exactly as `TaskSpark` and `PhaseSpark` are.
 - **Composition is additive, not exclusive.** When `N` sparks are on the stack, `buildSystemPrompt` includes contributions from all `N` — not "the topmost wins". `effectiveAgentRole` concatenates fragments with `" + "` (e.g. `Code Writer + Cooking Domain`). `effectiveRequestedTools` unions.
 
 ## Common operations
 
-- **Add a new Spark type** — implement `Spark` (or extend an existing sealed family like `PhaseSpark`), define `name`, `promptContribution`, optionally `allowedTools` / `fileAccessScope` / `phaseContributions` / `agentRole` / `requestedToolIds`, mark it `@Serializable` with a stable `@SerialName`.
+- **Add a new Spark type** — implement `Spark` (or extend an existing sealed family like `PhaseSpark`), define `name`, `promptContribution`, optionally `allowedTools` / `fileAccessScope` / `phaseContributions` / `agentRole` / `requestedToolIds`, mark it `@Serializable` with a stable `@SerialName`. If it is pushed for one task, phase or call rather than for the run, override `lifetime` with a getter (`get() = SparkLifetime.TASK` or `PHASE`); a backing field would land in its serialized form.
 - **Author a declarative phase spark** — write a `.spark.md` file under `composeResources/files/sparks/` with a `---json` / `---` frontmatter block of type `"phase"` (id, name, whenToUse required) and a markdown body, optionally with `## When <Phase>` sections for phase-specific guidance. Add the path to `DefaultPhaseSparkLibrary.DEFAULT_SPARKS`.
 - **Author a declarative role spark** — same path, `---json` / `---` frontmatter block of type `"role"` (id, name, agentRole required; `allowedTools` / `fileAccessScope` optional for narrowing). If you supply `allowedTools`, check it against the ids the agent's factory actually passes (`grep -r '_TOOL_ID' ampere-core/src` plus the private ids in `execution/tools/git/GitTools.kt`) and include `plan_steps`, which every `SparkBasedAgent` ships with — omitting an id withdraws that tool at dispatch. Body is the role's `promptContribution` verbatim — do not use `## When <Phase>` headers, they will not be extracted. Add the path to `DefaultPhaseSparkLibrary.DEFAULT_SPARKS`. Factory call sites resolve it via `SparkRegistry.roleSparkById(id)`.
 - **Author a declarative language spark** — use type `"language"` with optional `fileAccessScope`; body text outside `## When <Phase>` headers is always-on guidance, and matching phase sections become `phaseContributions`. Resolve through `SparkRegistry.languageSparkById(id)`.
@@ -313,6 +345,7 @@ exceed parent permissions, so adding a Spark is monotone safe.
 - **Narrow what an agent may touch** — give the Spark a `fileAccessScope` whose `write`/`read` lists are a *subset* of what the sparks beneath it allow, remembering that composition keeps the narrower of each subsuming pair and drops pairs that merely overlap (`src/**` against `**/*.kt` composes to nothing, not to `src/**/*.kt`). Check the composed result with `SparkStack.effectiveFileAccess().allowsWrite(path)` rather than reading the fixture.
 - **Check whether a path is in scope** — `FileAccessScope.allowsRead(path)` / `allowsWrite(path)`; `forbiddingPattern(path)` names the deny-list entry that refused it, which is what a tool's refusal message should quote. Paths are normalized first, so a leading `./`, a leading `/` and a doubled separator are all insignificant; `..` is deliberately *not* resolved, because workspace containment is `ExecutionWorkspace`'s job (AMPR-300) and resolving it here would bless a match on a path that escapes.
 - **Build a Spark from markdown outside the module** — `Spark.fromMarkdown(id = "Consumer:charter", body = markdown)`, optionally with `frontmatter = mapOf("tools" to "read_code_file, write_code_file")` and `contributeRole = true` for a `role` key. No flag gates it, and no bundled fixture is involved.
+- **Make a markdown spark per-call** — `Spark.fromMarkdown` returns a `RUN` spark. Delegate to it: `object : Spark by markdownSpark { override val lifetime get() = SparkLifetime.PHASE }`.
 - **Put a consumer's charter ahead of the stack** — `stack.buildSystemPrompt(phase, preamble = charter)` rather than `charter + stack.buildSystemPrompt(phase)`.
 - **Apply a Spark transiently** — `SparkStack.push(spark)` and ensure a matching `pop` in `finally`. `PhaseSparkManager` handles this for phase boundaries.
 - **Compose a per-agent stack** — declarative role spark + `ProjectSpark` at agent construction, then `PhaseSpark` pushed/popped per phase (potentially multiple when declarative library is active), then `TaskSpark` pushed/popped per task.
@@ -333,6 +366,8 @@ exceed parent permissions, so adding a Spark is monotone safe.
 - **Saying "no constraint" with `emptySet()`.** Under intersection the empty set denies everything downstream of it, which is how a `ProjectSpark` whose comment read "role sparks enable writing" took write access away from every agent built with it. Widen to `**/*`, or set `fileAccessScope = null`.
 - **Forbidding a file extension to stop a role writing it.** `forbiddenPatterns` is one list for reads and writes both, so forbidding `**/*.kt` also stops the role reading Kotlin — which is what `role-operations` did to an agent holding `read_code_file`. Leave the extension out of the write allow-list instead.
 - **Using `java.nio.file.PathMatcher` for the glob matcher.** It is JVM-only, and `ampere-core` also targets Android, iOS, JS and wasmJs. `FileAccessScope.matches` is pure `commonMain` for that reason, and the pattern syntax is deliberately small enough not to need an `expect`/`actual` per platform.
+- **Leaving a per-call spark at the default lifetime.** It still renders, so nothing looks wrong, but it sits among the sparks that last the run and every push or pop of it changes the text a provider had cached.
+- **Assuming a phase section reads next to its spark's base text.** It did until AMPR-524. The recalled context and every later spark now sit between them, so "as above" in a `## When Planning` section points at something else.
 - **Re-implementing the `## When <Phase>` split in a consumer.** That is what AMPR-392 closed: the rules are small enough to re-derive and subtle enough to re-derive *wrongly* (four headings instead of six, a section that swallows the appendix behind it, a `## When nothing matches` silently eaten). Call `Spark.fromMarkdown`.
 - **Concatenating around `buildSystemPrompt` to get a charter in first.** The prompt's separator structure is the stack's; a caller gluing text to the front of the returned string owns a `---` it cannot see. Pass `preamble`.
 - **A process-wide flag written from a factory.** Declarative sparks used to be gated by `AmpereSpikeFlags.declarativeSparksEnabled`, which `AgentFactory.create` set to `true` and never reset, so building one agent changed what every other agent's `PhaseSparkManager` did, and which test class ran first in the JVM decided whether an unrelated "flag off" test passed (AMPR-455; it failed the `v0.19.0` publish job). The gate is now `PhaseSparkManager`'s own constructor value; keep any new switch of this kind per-instance.

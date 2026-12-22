@@ -207,10 +207,10 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
      * Set by the driver once RECALL has run, so every model call after it is told what
      * the agent remembered — before AMPR-394 what Recall found reached the planner's
      * own prompt (AMPR-388) and nothing else, so a tool's parameter call or a reasoning
-     * step was answered by an agent that had forgotten it. Rendered ahead of everything
-     * the spark stack contributes, which is where [SparkStack.buildSystemPrompt] puts
-     * it; the text is the caller's, because how much of a recalled item is worth
-     * spending context on is a policy, not a fact
+     * step was answered by an agent that had forgotten it. [SparkStack.buildSystemPrompt]
+     * renders it behind the sparks that last the run and ahead of anything belonging to
+     * the current phase or task (AMPR-524); the text is the caller's, because how much of
+     * a recalled item is worth spending context on is a policy, not a fact
      * ([RecallPolicy][link.socket.ampere.propel.RecallPolicy]).
      *
      * A `var` for the same reason [currentCognitivePhase] is one: the prompt is built

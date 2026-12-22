@@ -117,7 +117,7 @@ config reaches the agent through whichever factory built it — `AgentFactory`,
 | Switch | Default | What it does |
 |--------|---------|--------------|
 | `publishBrackets` | `true` | Publishes `CognitivePhaseEvent.PhaseEntered` / `PhaseExited` at each phase boundary. Needs a door on the agent; with none there is nothing to publish through. |
-| `injectPhaseSparks` | `true` | Adds the phase's `PhaseSpark` guidance to the system prompt (and lets each role/language spark contribute its `## When <Phase>` section). |
+| `injectPhaseSparks` | `true` | Adds the phase's `PhaseSpark` guidance to the system prompt (and lets each role/language spark contribute its `## When <Phase>` section). Both render behind the sparks that last the run, so the front of the prompt is the same at every phase. |
 
 So `enabled = true` alone behaves as it always has: brackets *and* guidance.
 `enabled = true, injectPhaseSparks = false` brackets a run silently — you get the

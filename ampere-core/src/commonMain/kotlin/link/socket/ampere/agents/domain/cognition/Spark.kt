@@ -8,6 +8,24 @@ import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 typealias ToolId = String
 
 /**
+ * How long a [Spark]'s contribution holds, which decides where [SparkStack.buildSystemPrompt]
+ * renders it (AMPR-524).
+ *
+ * Declaration order is render order. A provider caches a prompt only up to the first byte that
+ * differs from an earlier one, so what lasts longest goes first.
+ */
+enum class SparkLifetime {
+    /** Lasts the run: who the agent is and what it works on. Rendered ahead of anything per-call. */
+    RUN,
+
+    /** Belongs to the task in hand, and is replaced or removed with it. */
+    TASK,
+
+    /** Belongs to the current cognitive phase, or to a single call. Rendered last. */
+    PHASE,
+}
+
+/**
  * A Spark is a specialization layer that narrows an agent's cognitive focus.
  *
  * Rather than discrete agent types, the Spark system uses a cellular differentiation model
@@ -49,7 +67,9 @@ interface Spark {
 
     /**
      * Per-phase markdown sections. The runtime selects the entry matching the
-     * agent's current cognitive phase and appends it to the system prompt.
+     * agent's current cognitive phase and adds it to the system prompt, behind every
+     * spark that lasts the run and under a heading that names this Spark. Write a section
+     * so it reads on its own: it is not rendered next to [promptContribution].
      *
      * Empty by default. Declarative `.spark.md` documents populate this via the six
      * `## When Perceiving / Recalling / Observing / Planning / Executing / Learning`
@@ -57,6 +77,19 @@ interface Spark {
      */
     val phaseContributions: Map<CognitivePhase, String>
         get() = emptyMap()
+
+    /**
+     * How long this Spark's contribution holds. Defaults to [SparkLifetime.RUN].
+     *
+     * Override it on a spark that is pushed for one task, phase or call. Left at the
+     * default, such a spark is rendered among those that last the run, and every push or
+     * pop of it changes the part of the prompt a provider could otherwise have cached.
+     *
+     * Override with a getter: a property with a backing field becomes part of a
+     * `@Serializable` spark's stored form.
+     */
+    val lifetime: SparkLifetime
+        get() = SparkLifetime.RUN
 
     /**
      * Fragment of the agent's effective role label this Spark contributes.

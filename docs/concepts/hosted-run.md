@@ -8,7 +8,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/service/AgentService.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/internal/DefaultAgentService.kt
 related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions]
-last_verified: 2026-10-31
+last_verified: 2026-12-21
 ---
 
 # Hosted Run
@@ -560,9 +560,12 @@ stores `GENERIC` with the role as a tag. The symmetric reading of the same inten
 the one implemented: the role and the scopes are tags on both sides.
 
 The prompt section is rendered once, at the end of RECALL, and set on every seat. It
-sits ahead of everything the spark stack contributes — which includes the seat's
-charter, since a hosted run stacks the charter as a spark rather than passing it as
-`buildSystemPrompt`'s `preamble`:
+sits behind the seat's charter and sparks and ahead of the current phase's sections and
+the task (AMPR-524), so what RECALL found does not change the front of a seat's prompt:
+PERCEIVE, which runs before RECALL, and every call after it open with the same bytes, and
+a provider can cache them. The charter is the seat's first spark rather than
+`buildSystemPrompt`'s `preamble`, so it still precedes every role spark. See
+[SparkSystem](spark-system.md) for the whole order:
 
 ```markdown
 # Recalled context
