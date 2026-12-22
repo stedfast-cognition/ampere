@@ -4,8 +4,12 @@ import ai.koog.prompt.message.ResponseMetaInfo
 import com.aallam.openai.api.core.Usage
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlinx.datetime.Clock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import link.socket.ampere.api.model.TokenUsage
 
@@ -59,4 +63,64 @@ class TokenUsageExtractorTest {
         assertEquals(TokenUsage(), TokenUsageExtractor.fromOpenAiUsage(null))
         assertEquals(TokenUsage(), TokenUsageExtractor.fromResponseMetaInfo(null))
     }
+
+    @Test
+    fun `reads cached input counts from an OpenAI shaped usage object`() {
+        val usage = json(
+            """
+            {
+              "prompt_tokens": 2006,
+              "completion_tokens": 300,
+              "total_tokens": 2306,
+              "prompt_tokens_details": { "cached_tokens": 1920, "cache_write_tokens": 64, "audio_tokens": 0 }
+            }
+            """,
+        )
+
+        assertEquals(
+            TokenUsage(
+                inputTokens = 2006,
+                outputTokens = 300,
+                cacheReadInputTokens = 1920,
+                cacheWriteInputTokens = 64,
+            ),
+            TokenUsageExtractor.fromOpenAiUsageObject(usage),
+        )
+    }
+
+    @Test
+    fun `a cache count the provider leaves out stays null rather than zero`() {
+        val usage =
+            json("""{ "prompt_tokens": 10, "completion_tokens": 2, "prompt_tokens_details": { "cached_tokens": 0 } }""")
+
+        val extracted = TokenUsageExtractor.fromOpenAiUsageObject(usage)
+
+        assertEquals(0, extracted.cacheReadInputTokens)
+        assertNull(extracted.cacheWriteInputTokens)
+    }
+
+    @Test
+    fun `an envelope without cache counts yields nothing`() {
+        val envelopes = listOf(
+            "{}",
+            """{ "usage": null }""",
+            """{ "usage": { "prompt_tokens": 10, "completion_tokens": 2 } }""",
+            """{ "usage": { "prompt_tokens": 10, "completion_tokens": 2, "prompt_tokens_details": null } }""",
+            """{ "usage": { "prompt_tokens": 10, "completion_tokens": 2, "prompt_tokens_details": {} } }""",
+        )
+
+        envelopes.forEach { envelope ->
+            assertNull(TokenUsageExtractor.cachedUsageFromOpenAiEnvelope(json(envelope)), envelope)
+        }
+    }
+
+    @Test
+    fun `absent cache counts are not encoded`() {
+        val encoded = Json { encodeDefaults = true }
+            .encodeToJsonElement(TokenUsage.serializer(), TokenUsage(inputTokens = 1, outputTokens = 2))
+
+        assertEquals(setOf("inputTokens", "outputTokens", "estimatedCost"), encoded.jsonObject.keys)
+    }
+
+    private fun json(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
 }

@@ -7,10 +7,13 @@ import com.aallam.openai.api.logging.LogLevel
 import com.aallam.openai.api.logging.Logger
 import com.aallam.openai.client.LoggingConfig
 import com.aallam.openai.client.OpenAI as Client
+import com.aallam.openai.client.OpenAIConfig as ClientConfig
 import com.aallam.openai.client.OpenAIHost as ClientHost
+import io.ktor.client.engine.HttpClientEngine
 import kotlin.time.Duration.Companion.hours
 import link.socket.ampere.domain.ai.model.AIModel
 import link.socket.ampere.domain.tool.AITool
+import link.socket.ampere.llm.CachedUsagePlugin
 
 typealias ProviderId = String
 
@@ -49,7 +52,15 @@ sealed interface AIProvider<
             token: String,
             url: String? = null,
             logLevel: LogLevel = globalLogLevel,
-        ): Client = Client(
+        ): Client = Client(clientConfig(token = token, url = url, logLevel = logLevel))
+
+        /** What [createClient] builds from. [engine] is for tests; null discovers the platform's own. */
+        internal fun clientConfig(
+            token: String,
+            url: String? = null,
+            logLevel: LogLevel = globalLogLevel,
+            engine: HttpClientEngine? = null,
+        ): ClientConfig = ClientConfig(
             token = token,
             logging = LoggingConfig(
                 logLevel = logLevel,
@@ -61,6 +72,8 @@ sealed interface AIProvider<
                     baseUrl = hostUrl,
                 )
             } ?: ClientHost.OpenAI,
+            engine = engine,
+            httpClientConfig = { install(CachedUsagePlugin) },
         )
     }
 }

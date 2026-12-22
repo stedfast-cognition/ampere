@@ -881,23 +881,20 @@ class AgentLLMService(
         providerId: String,
         modelId: String,
         usage: TokenUsage,
-        estimateUsd: suspend (providerId: String, modelId: String, inputTokens: Int?, outputTokens: Int?) -> Double? =
-            { estimateProviderId, estimateModelId, inputTokens, outputTokens ->
+        estimateUsd: suspend (providerId: String, modelId: String, usage: TokenUsage) -> Double? =
+            { estimateProviderId, estimateModelId, estimateUsage ->
                 ProviderPricingCalculator.estimateUsd(
                     providerId = estimateProviderId,
                     modelId = estimateModelId,
-                    inputTokens = inputTokens,
-                    outputTokens = outputTokens,
+                    inputTokens = estimateUsage.inputTokens,
+                    outputTokens = estimateUsage.outputTokens,
+                    cacheReadInputTokens = estimateUsage.cacheReadInputTokens,
+                    cacheWriteInputTokens = estimateUsage.cacheWriteInputTokens,
                 )
             },
     ): TokenUsage {
         val bundledEstimatedCost = runCatching {
-            estimateUsd(
-                providerId,
-                modelId,
-                usage.inputTokens,
-                usage.outputTokens,
-            )
+            estimateUsd(providerId, modelId, usage)
         }.getOrElse { error ->
             logger.w(error) {
                 "[LLM] Failed to resolve bundled pricing for $providerId/$modelId"

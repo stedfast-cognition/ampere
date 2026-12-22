@@ -20,11 +20,25 @@ data class ProviderModelPricing(
     val tiers: List<TokenPricingTier>,
 )
 
+/**
+ * Rates for calls whose whole input fits [maxInputTokens].
+ *
+ * A null cache rate means none is known, and those tokens are charged at
+ * [inputUsdPerMillionTokens] (AMPR-521).
+ *
+ * @property cacheReadUsdPerMillionTokens The rate for input read from the
+ *   provider's prompt cache.
+ * @property cacheWriteUsdPerMillionTokens The rate for input written to it, at
+ *   the provider's default lifetime (5 minutes for Anthropic). Usage reports one
+ *   write count, so a write at a longer, dearer lifetime is under-priced.
+ */
 @Serializable
 data class TokenPricingTier(
     val maxInputTokens: Int? = null,
     val inputUsdPerMillionTokens: Double,
     val outputUsdPerMillionTokens: Double,
+    val cacheReadUsdPerMillionTokens: Double? = null,
+    val cacheWriteUsdPerMillionTokens: Double? = null,
 )
 
 @OptIn(ExperimentalResourceApi::class)

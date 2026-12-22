@@ -2,6 +2,7 @@ package link.socket.ampere.llm
 
 import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
+import kotlinx.coroutines.withContext
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
@@ -186,6 +187,11 @@ data class UpstreamCompletion(
  * `provider.client.chatCompletion(request)` call — prompt content leaves the
  * device straight to the provider's endpoint. It is **not** wired in by
  * default: callers that want it must name it (AMPR-236).
+ *
+ * The openai-client's response type has no place for cached-input counts, so
+ * [callDetailed] also reads them off the response body and reports them in
+ * [ServedBy.usage] (AMPR-521). A response that names none reports no
+ * [ServedBy] at all.
  */
 @AmpereStableApi
 object BundledUpstreamLlmClient : UpstreamLlmClient {
@@ -193,6 +199,21 @@ object BundledUpstreamLlmClient : UpstreamLlmClient {
         request: ChatCompletionRequest,
         configuration: AIConfiguration,
     ): ChatCompletion = configuration.provider.client.chatCompletion(request)
+
+    override suspend fun callDetailed(
+        request: ChatCompletionRequest,
+        configuration: AIConfiguration,
+    ): UpstreamCompletion {
+        val capture = CachedUsageCapture()
+        val completion = withContext(capture) { call(request, configuration) }
+        val served = capture.usage?.let { usage ->
+            // Read after the call: a configuration with backups decides which of
+            // its configurations answers when its provider is read.
+            val model = configuration.model
+            ServedBy(providerId = model.makerId, modelId = model.name, usage = usage)
+        }
+        return UpstreamCompletion(completion = completion, served = served)
+    }
 }
 
 /**

@@ -51,6 +51,8 @@ internal class DefaultPricingService(
             pricing = pricing.toDomainPricing(),
             inputTokens = inputTokens,
             outputTokens = outputTokens,
+            cacheReadInputTokens = request.usage.cacheReadInputTokens,
+            cacheWriteInputTokens = request.usage.cacheWriteInputTokens,
         ) ?: return@runCatching null
 
         PricingEstimateResult(
@@ -109,6 +111,8 @@ private fun TokenPricingTier.toApiTier(): PricingTier = PricingTier(
     maxInputTokens = maxInputTokens,
     inputUsdPerMillionTokens = inputUsdPerMillionTokens,
     outputUsdPerMillionTokens = outputUsdPerMillionTokens,
+    cacheReadUsdPerMillionTokens = cacheReadUsdPerMillionTokens,
+    cacheWriteUsdPerMillionTokens = cacheWriteUsdPerMillionTokens,
 )
 
 private fun ModelPricing.toDomainPricing(): ProviderModelPricing = ProviderModelPricing(
@@ -121,4 +125,6 @@ private fun PricingTier.toDomainTier(): TokenPricingTier = TokenPricingTier(
     maxInputTokens = maxInputTokens,
     inputUsdPerMillionTokens = inputUsdPerMillionTokens,
     outputUsdPerMillionTokens = outputUsdPerMillionTokens,
+    cacheReadUsdPerMillionTokens = cacheReadUsdPerMillionTokens,
+    cacheWriteUsdPerMillionTokens = cacheWriteUsdPerMillionTokens,
 )

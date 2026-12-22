@@ -186,6 +186,34 @@ class ServedProviderTelemetryTest {
         assertEquals(0.00001, assertSingleCompleted().usage.estimatedCost)
     }
 
+    @Test
+    fun `cached input a transport reports is stored and priced at the cached rates`() = runTest {
+        val service = serviceWith(
+            ReroutingProxy(
+                response = "answer",
+                served = ServedBy(
+                    providerId = "anthropic",
+                    modelId = "claude-sonnet-5",
+                    usage = TokenUsage(
+                        inputTokens = 10_000,
+                        outputTokens = 1_000,
+                        cacheReadInputTokens = 6_000,
+                        cacheWriteInputTokens = 3_000,
+                    ),
+                ),
+            ),
+        )
+
+        service.call(prompt = "Hello", routingContext = routingContext())
+
+        val usage = assertSingleCompleted().usage
+        assertEquals(10_000, usage.inputTokens)
+        assertEquals(6_000, usage.cacheReadInputTokens)
+        assertEquals(3_000, usage.cacheWriteInputTokens)
+        // claude-sonnet-5: 1000 at $2 + 6000 at $0.20 + 3000 at $2.50 + 1000 out at $10.
+        assertEquals(0.0207, assertNotNull(usage.estimatedCost), absoluteTolerance = 0.0000001)
+    }
+
     private fun serviceWith(client: UpstreamLlmClient): AgentLLMService = AgentLLMService(
         agentConfiguration = AgentConfiguration(
             agentDefinition = WriteCodeAgent,
