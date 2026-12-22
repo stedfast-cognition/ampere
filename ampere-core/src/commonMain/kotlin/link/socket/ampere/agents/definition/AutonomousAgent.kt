@@ -298,6 +298,12 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
             return sparkStack.depth
         }
 
+    /** Whether [spark] is anywhere on the current Spark stack. */
+    internal fun hasSpark(spark: Spark): Boolean {
+        ensureSparkStackInitialized()
+        return spark in sparkStack.sparks
+    }
+
     /**
      * Hook called after a Spark is pushed onto the stack.
      *

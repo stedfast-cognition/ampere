@@ -59,6 +59,10 @@ import link.socket.ampere.util.getEnvironmentVariable
  * [withPhase] overload that takes one. The cycle is held beside the run id, so the `PhaseExited`
  * and the `PhaseEntered` that restores an outer phase carry the cycle their own bracket opened
  * under. Every other caller passes none, and its brackets carry `cycle = null`.
+ *
+ * A phase nested directly inside itself publishes its own bracket and pushes only the sparks the
+ * outer bracket has not already put on the stack (AMPR-522). A hosted run nests EXECUTE this way
+ * for every step its host seat runs, and pushing again told the model the same thing twice.
  */
 class PhaseSparkManager<S : AgentState> private constructor(
     private val agent: AutonomousAgent<S>,
@@ -135,7 +139,17 @@ class PhaseSparkManager<S : AgentState> private constructor(
 
         if (currentPhase == phase) return
 
-        val sparksToApply = if (injectPhaseSparks) selectSparksFor(phase, selectionContext) else emptyList()
+        val selectedSparks = if (injectPhaseSparks) selectSparksFor(phase, selectionContext) else emptyList()
+
+        // Nested directly inside the same phase, the outer bracket's sparks are still on the stack.
+        // The stack is asked rather than the outer bracket's `appliedSparks`, which is empty when
+        // that bracket was itself nested this way. A different phase in between pushes as usual,
+        // so the guidance for the phase in progress is always the last on the stack.
+        val sparksToApply = if (oldPhase == phase) {
+            selectedSparks.filterNot { agent.hasSpark(it) }
+        } else {
+            selectedSparks
+        }
 
         // `currentCognitivePhase` is read by exactly one thing — `buildSystemPrompt` — so it is
         // prompt injection as much as the sparks are: left set, every role/language spark's

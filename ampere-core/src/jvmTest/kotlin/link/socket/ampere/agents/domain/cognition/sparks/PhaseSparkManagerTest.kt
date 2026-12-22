@@ -254,6 +254,59 @@ class PhaseSparkManagerTest {
         }
     }
 
+    /** AMPR-522: a hosted run's step EXECUTE inside its cycle's EXECUTE, one level deeper. */
+    @Test
+    fun `a phase nested in itself brackets again without repeating its guidance`() = runBlocking {
+        val agent = TestAgent()
+        door(agent).use { door ->
+            val events = mutableListOf<CognitivePhaseEvent>()
+            door.bus.collectPhaseEvents(agent.id, events)
+            val manager = PhaseSparkManager(agent, enabled = true, eventApi = door.api)
+
+            manager.withPhase(CognitivePhase.EXECUTE) {
+                val outerPrompt = agent.currentSystemPrompt
+                manager.withPhase(CognitivePhase.EXECUTE) {
+                    assertEquals(outerPrompt, agent.currentSystemPrompt)
+                    manager.withPhase(CognitivePhase.EXECUTE) {
+                        assertEquals(outerPrompt, agent.currentSystemPrompt)
+                    }
+                }
+                assertEquals(outerPrompt, agent.currentSystemPrompt, "leaving a nested bracket keeps the outer one's")
+                assertEquals(1, agent.sparkDepth)
+            }
+
+            assertEquals(0, agent.sparkDepth)
+            val sequence = events.awaitCount(8)
+            assertEquals(
+                listOf(0, 1, 2),
+                sequence.filterIsInstance<CognitivePhaseEvent.PhaseEntered>().take(3).map { it.nestingDepth },
+                "every nested bracket is still published",
+            )
+            assertEquals(
+                listOf(2, 1, 0),
+                sequence.filterIsInstance<CognitivePhaseEvent.PhaseExited>().map { it.nestingDepth },
+            )
+        }
+    }
+
+    @Test
+    fun `a phase re-entered under a different one puts its own guidance last`() = runBlocking {
+        val agent = TestAgent()
+        val manager = PhaseSparkManager(agent, enabled = true)
+
+        manager.withPhase(CognitivePhase.EXECUTE) {
+            manager.withPhase(CognitivePhase.PLAN) {
+                manager.withPhase(CognitivePhase.EXECUTE) {
+                    assertTrue(agent.cognitiveState.endsWith("[Phase:Execute]"))
+                    assertEquals(3, agent.sparkDepth)
+                }
+                assertTrue(agent.cognitiveState.endsWith("[Phase:Plan]"))
+            }
+        }
+
+        assertEquals(0, agent.sparkDepth)
+    }
+
     @Test
     fun `create honors configured phases`() = runBlocking {
         val phaseConfig = PhaseSparkConfig(
