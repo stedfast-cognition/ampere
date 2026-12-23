@@ -7,6 +7,7 @@ import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.domain.reasoning.Plan
 import link.socket.ampere.api.AmpereStableApi
+import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.roster.RoleId
 
 /**
@@ -61,7 +62,9 @@ interface HostedRun : CoroutineContext.Element {
      *
      * The host seat produced it and the [PlanGate] approved it. Before [execute] it
      * is what is about to run; after a cycle with `cycles > 1` it is the plan the
-     * *latest* PLAN produced. [Plan.Blank] when the gate stopped the run.
+     * *latest* PLAN produced. [Plan.Blank] when the gate stopped the run. With no steps and a
+     * [Plan.refusal] when the transport refused the planning call for good (AMPR-520):
+     * nothing was planned, the gate was not asked, and [execute] settles to a failure.
      *
      * Each step carries its arguments
      * ([Task.Step.arguments][link.socket.ampere.agents.domain.task.Task.Step.arguments])
@@ -197,6 +200,15 @@ data class RunResult(
      * not be written — that run is held all the same, and the failure is logged.
      */
     val resumable: Boolean = false,
+    /**
+     * The transport's refusal that ended the run, or null when none did (AMPR-520): a model
+     * call a PLAN or a step needed was refused, and a retry could not have helped. The run
+     * makes no further step or cycle after it, and is [RunStatus.Partial] when an earlier step
+     * succeeded, else [RunStatus.Failed]. A refusal another call might get past does not end a
+     * run and is not here; it is on the step it failed
+     * ([StepOutcome.Failure.refusal]).
+     */
+    val refusal: UpstreamRefusal? = null,
 )
 
 /**
@@ -228,7 +240,8 @@ enum class RunStatus {
      * At least one step failed and none succeeded — every step was a failure or was
      * skipped because one it depended on failed — or the run was cancelled. A run whose
      * plan was cut to nothing under [RunPolicy.maxStepsPerCycle] (every step named a tool
-     * no seat has, AMPR-452) is failed too, unless an earlier cycle's step succeeded.
+     * no seat has, AMPR-452) or whose PLAN the transport refused (AMPR-520) is failed too,
+     * unless an earlier cycle's step succeeded.
      */
     Failed,
 

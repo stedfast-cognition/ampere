@@ -41,6 +41,8 @@ import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.agents.tools.mcp.McpCallArguments
 import link.socket.ampere.agents.tools.mcp.McpToolExecutor
 import link.socket.ampere.agents.tools.mcp.ServerManager
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.upstreamRefusal
 import link.socket.ampere.plug.PlugManifest
 import link.socket.ampere.plug.permission.GateResult
 import link.socket.ampere.plug.permission.PlugPermission
@@ -329,6 +331,7 @@ class ToolExecutionEngine(
                 request = request,
                 startTime = startTime,
                 message = "Failed to generate parameters: ${e.message}",
+                refusal = e.upstreamRefusal(),
             )
         }
 
@@ -863,6 +866,7 @@ class ToolExecutionEngine(
         request: ExecutionRequest<*>,
         startTime: Instant,
         message: String,
+        refusal: UpstreamRefusal? = null,
     ): ExecutionOutcome {
         return ExecutionOutcome.NoChanges.Failure(
             executorId = performerOf(tool),
@@ -871,6 +875,7 @@ class ToolExecutionEngine(
             executionStartTimestamp = startTime,
             executionEndTimestamp = Clock.System.now(),
             message = message,
+            refusal = refusal,
         )
     }
 

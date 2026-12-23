@@ -22,6 +22,7 @@ import link.socket.ampere.agents.domain.task.planStepSeat
 import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.utils.generateUUID
 import link.socket.ampere.agents.execution.executor.ExecutorId
+import link.socket.ampere.llm.UpstreamRefusal
 
 /**
  * Orchestrates the execution of multi-step plans.
@@ -154,7 +155,8 @@ class PlanExecutor(
         if (plan !is Plan.ForTask || (plan.tasks.isEmpty() && earlierStepOutcomes.isEmpty())) {
             val taskId = if (plan is Plan.ForTask) plan.task.id else ""
             return PlanExecutionResult(
-                outcome = ExecutionOutcome.NoChanges.Success(
+                // A plan emptied by a refusal did not get as far as having nothing to do (AMPR-520).
+                outcome = plan.refusedOutcome()?.copy(executorId = executorId) ?: ExecutionOutcome.NoChanges.Success(
                     executorId = executorId,
                     ticketId = "",
                     taskId = taskId,
@@ -252,6 +254,10 @@ class PlanExecutor(
         // held reasons, and a one-step plan's message becomes the step's own report — so it
         // is the run's own only when every step was.
         val origin = originOfAll(folded.map { it.origin })
+        // AMPR-520: the refusal a step failed on, for a reader of the fold alone. One no retry
+        // can help comes first, because it is what the caller has to act on.
+        val refusals = folded.mapNotNull { (it as? StepOutcome.Failure)?.refusal }
+        val refusal = refusals.firstOrNull { !it.retryCanHelp } ?: refusals.firstOrNull()
 
         // A hold outranks an earlier non-critical failure: it is why the walk ended.
         val overallOutcome = when {
@@ -273,6 +279,7 @@ class PlanExecutor(
                 executionEndTimestamp = endTime,
                 message = summary,
                 origin = origin,
+                refusal = refusal,
             )
             else -> ExecutionOutcome.NoChanges.Success(
                 executorId = executorId,
@@ -485,6 +492,8 @@ sealed class StepResult {
     /**
      * @property tripped The rule that stopped the step before it ran (AMPR-472), carried
      *   onto [StepOutcome.Failure.tripped]. Null for every failure a rule did not cause.
+     * @property refusal The transport's refusal of a model call the step needed (AMPR-520),
+     *   carried onto [StepOutcome.Failure.refusal]. Null for every other failure.
      */
     data class Failure(
         override val description: String,
@@ -493,6 +502,7 @@ sealed class StepResult {
         override val contextUpdates: Map<String, Any> = emptyMap(),
         override val origin: ContentOrigin = ContentOrigin.External,
         val tripped: TrippedRule? = null,
+        val refusal: UpstreamRefusal? = null,
     ) : StepResult()
 
     data class Skipped(
@@ -562,6 +572,7 @@ sealed class StepResult {
                 isCritical = isCritical,
                 origin = origin,
                 tripped = tripped,
+                refusal = refusal,
             )
             is Skipped -> StepOutcome.Skipped(
                 id = stepId,
@@ -604,7 +615,8 @@ sealed class StepResult {
             error: String,
             isCritical: Boolean = false,
             tripped: TrippedRule? = null,
-        ) = Failure(description, error, isCritical, tripped = tripped)
+            refusal: UpstreamRefusal? = null,
+        ) = Failure(description, error, isCritical, tripped = tripped, refusal = refusal)
 
         fun skip(description: String, reason: String) =
             Skipped(description, reason)

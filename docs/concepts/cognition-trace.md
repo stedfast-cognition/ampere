@@ -13,7 +13,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/domain/event/ArcRunEvent.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/domain/event/CognitiveEvent.kt
 related: [PropelLoop, EventSerialBus, MemoryProvenance, CognitiveRelay, SparkSystem, DecideSeam]
-last_verified: 2026-10-27
+last_verified: 2026-12-21
 ---
 
 # Cognition Trace
@@ -90,7 +90,7 @@ the projection that makes the run *legible*:
 - `trace/WattCostAggregator.kt` — per-invocation and per-phase cost rollup.
 - `commonMain/sqldelight/link/socket/ampere/db/events/EventStore.sq` — event store with `run_id` indexes.
 - `commonMain/sqldelight/link/socket/ampere/db/memory/KnowledgeStore.sq`, `OutcomeMemoryStore.sq` — memory stores with `run_id`.
-- `agents/domain/event/TelemetryEvent.kt` — the model-invocation event pair (`ProviderCallStartedEvent`, `ProviderCallCompletedEvent`). The completion's `servedRoutingReason` is the transport's own rule when it reported one (AMPR-391). Both events carry `via`, the route when it was not the maker's endpoint (AMPR-436); it is `@EncodeDefault(NEVER)`, so a direct call's stored row has no `via` key and rows written before it decode with `via = null`. Both also carry `transportChoosesModel` (AMPR-503), `@EncodeDefault(NEVER)` the same way: set when the relay left the model to the transport, it marks `providerId`/`modelId` as the request's placeholder rather than a model. The pair has always lived in this one file; `tracked_sources` above named two per-event files that never existed, so an edit to the pair never matched this cell until AMPR-391 corrected it.
+- `agents/domain/event/TelemetryEvent.kt` — the model-invocation event pair (`ProviderCallStartedEvent`, `ProviderCallCompletedEvent`). The completion's `servedRoutingReason` is the transport's own rule when it reported one (AMPR-391). Both events carry `via`, the route when it was not the maker's endpoint (AMPR-436); it is `@EncodeDefault(NEVER)`, so a direct call's stored row has no `via` key and rows written before it decode with `via = null`. Both also carry `transportChoosesModel` (AMPR-503), `@EncodeDefault(NEVER)` the same way: set when the relay left the model to the transport, it marks `providerId`/`modelId` as the request's placeholder rather than a model. The completion alone carries `refusal` (AMPR-520), `@EncodeDefault(NEVER)` too: the transport's refusal when that is how the call failed, which is the only typed record of a refused PLAN, since a plan has no step outcome. The pair has always lived in this one file; `tracked_sources` above named two per-event files that never existed, so an edit to the pair never matched this cell until AMPR-391 corrected it.
 - `agents/domain/event/ToolEvent.kt` — tool-call event pair (`ToolCallTrace` payload) and the `ToolExecutionProgress` between them (`ToolCallTrace.progress`); all three produced by `agents/execution/ToolExecutionEngine.kt`.
 - `agents/domain/event/PlanEvent.kt` — `PlanStepStarted` / `PlanStepCompleted`, the plan-step pair, produced by `agents/domain/reasoning/PlanExecutor.kt`; and `StepAdmitted`, each step's admission, produced by `propel/StepDispatch.kt`.
 - `agents/domain/event/MemoryEvent.kt` — `KnowledgeStored` (`:56`), `KnowledgeRecalled` (`:115`), `MilestoneReached` (`:196`). There is no `OutcomeRecorded` event: an outcome write produces a row and no event, so the projection reads `OutcomeMemoryStore` by `run_id` rather than folding an event.

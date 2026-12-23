@@ -6,6 +6,7 @@ import kotlinx.datetime.Instant
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import link.socket.ampere.llm.UpstreamRefusal
 
 /**
  * Outcome of executing a single step in a plan.
@@ -92,6 +93,10 @@ sealed interface StepOutcome : Outcome {
      *   tool that failed, an admission that could not be decided. [error] is unchanged
      *   either way, and is the trip's reason when there was one. Never written when null,
      *   so a failure without one encodes exactly as it did before the field existed.
+     * @property refusal The transport's refusal, when the step failed because a model call it
+     *   needed — a tool step's arguments, a reasoning step's own call — was refused (AMPR-520).
+     *   Null for every other failure, a failed call the transport did not refuse included.
+     *   Never written when null, like [tripped].
      */
     @Serializable
     data class Failure(
@@ -105,6 +110,8 @@ sealed interface StepOutcome : Outcome {
         override val origin: ContentOrigin = ContentOrigin.External,
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val tripped: TrippedRule? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val refusal: UpstreamRefusal? = null,
     ) : StepOutcome
 
     /**

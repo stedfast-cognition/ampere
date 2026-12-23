@@ -76,6 +76,12 @@ import link.socket.ampere.domain.ai.provider.ProviderId
  * Implementations should let underlying transport errors propagate;
  * [link.socket.ampere.agents.domain.reasoning.AgentLLMService] emits failure
  * telemetry from the catch site.
+ *
+ * A call the backend *refused* — out of credit, not authorised, rate limited — is thrown as
+ * an [UpstreamRefusedException] (AMPR-520), because only the transport knows that and
+ * whether another call could pass. Ampere then carries the [UpstreamRefusal] typed to the
+ * step, the plan and the run, and makes no further call after one no retry can help. Any
+ * other exception is a failed call and nothing more.
  */
 @AmpereStableApi
 interface UpstreamLlmClient {

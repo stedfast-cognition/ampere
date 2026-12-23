@@ -124,6 +124,8 @@ internal suspend fun dispatchPlanStep(
             error = "tool=$toolId failed: ${outcome::class.simpleName}; " +
                 outcome.describeResult(),
             isCritical = true,
+            // AMPR-520: the call that generates the tool's arguments was refused.
+            refusal = (outcome as? ExecutionOutcome.NoChanges.Failure)?.refusal,
         )
         // Waiting on a person: not done, and not a fault (AMPR-425).
         is ExecutionOutcome.Held -> StepResult.held(
