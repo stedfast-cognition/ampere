@@ -16,8 +16,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.domain.cognition.Spark
+import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.MemoryEvent
+import link.socket.ampere.agents.domain.event.ProviderCallStartedEvent
 import link.socket.ampere.agents.domain.knowledge.Knowledge
 import link.socket.ampere.agents.domain.knowledge.KnowledgeRepositoryImpl
 import link.socket.ampere.agents.domain.knowledge.KnowledgeType
@@ -233,6 +235,48 @@ class HostedRunRecallTest {
                 "and the phase's rules follow recall: $plan",
             )
         }
+
+    /**
+     * AMPR-525: the transport is told where that front ends, so it does not look for it.
+     *
+     * The host takes the plan's step as well, so its calls span PERCEIVE, PLAN and EXECUTE,
+     * and LEARN is left to the model for the fourth.
+     */
+    @Test
+    fun `every call of a run tells the transport one stable part whatever the phase`() = runBlocking<Unit> {
+        val corpus = FakeCorpus(Recalled(id = "doc-1", title = DOC_TITLE, text = DOC_TEXT, score = 0.9))
+        val host = seat(
+            id = HOST_ID,
+            role = HOST_ROLE,
+            scopes = setOf(SCOPE),
+            sparks = listOf(Spark.fromMarkdown("Role:Uploads", "$ROLE_BODY\n\n## When Planning\n\n$ROLE_PLAN_RULE")),
+        ) { planJson(planStep("Think about the retry policy", null, HOST_ROLE.value)) }
+        val doer = seat(DOER_ID, DOER_ROLE) { "thought about it" }
+        val policy = RunPolicy(recall = RecallPolicy(sources = listOf(corpus)), learn = LearnPolicy.ModelBacked)
+        val run = openRun(host, doer, policy)
+        run.execute()
+        run.close()
+
+        val phases = rows(run.runId).mapNotNull { (decode(it) as? ProviderCallStartedEvent)?.cognitivePhase }
+        assertEquals(
+            setOf(CognitivePhase.PERCEIVE, CognitivePhase.PLAN, CognitivePhase.EXECUTE, CognitivePhase.LEARN),
+            phases.toSet(),
+            "the seat called a model in every phase that has a call to make",
+        )
+
+        val told = host.transport.systemPrompts
+        assertEquals(phases.size, told.size, "every call carried a boundary")
+        val stable = told.first().stable
+        assertEquals(setOf(stable), told.map { it.stable }.toSet(), "one stable part for the whole run")
+        assertTrue(ROLE_BODY in stable, "it holds the seat: $stable")
+        assertTrue(RECALLED_HEADING !in stable && ROLE_PLAN_RULE !in stable, "and nothing that changes: $stable")
+        assertTrue(told.any { RECALLED_HEADING in it.changing } && told.any { ROLE_PLAN_RULE in it.changing })
+
+        val sent = host.transport.requests.map { request ->
+            request.messages.first { it.role == ChatRole.System }.content.orEmpty()
+        }
+        assertEquals(sent, told.map { it.text }, "the parts join to exactly what was sent")
+    }
 
     /** Scopes are what makes a corpus query a recall, so without them there is none. */
     @Test

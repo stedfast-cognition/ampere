@@ -9,6 +9,7 @@ import com.aallam.openai.api.model.ModelId
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.config.AgentActionAutonomy
+import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.status.TaskStatus
 import link.socket.ampere.agents.domain.task.Task
@@ -17,6 +18,7 @@ import link.socket.ampere.agents.execution.request.ExecutionContext
 import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
+import link.socket.ampere.llm.UpstreamCompletion
 import link.socket.ampere.llm.UpstreamLlmClient
 
 /**
@@ -46,7 +48,19 @@ class CountingUpstreamLlmClient(
      */
     val requests: MutableList<ChatCompletionRequest> = CopyOnWriteArrayList()
 
+    /** The parts of each request's system message as the service marked them (AMPR-525), in order. */
+    val systemPrompts: MutableList<SystemPrompt> = CopyOnWriteArrayList()
+
     val callCount: Int get() = prompts.size
+
+    override suspend fun callWithPromptBoundary(
+        request: ChatCompletionRequest,
+        configuration: AIConfiguration,
+        systemPrompt: SystemPrompt,
+    ): UpstreamCompletion {
+        systemPrompts += systemPrompt
+        return callDetailed(request, configuration)
+    }
 
     override suspend fun call(
         request: ChatCompletionRequest,

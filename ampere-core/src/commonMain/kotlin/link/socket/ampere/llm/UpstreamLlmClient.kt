@@ -3,6 +3,7 @@ package link.socket.ampere.llm
 import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import kotlinx.coroutines.withContext
+import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
@@ -54,6 +55,14 @@ import link.socket.ampere.domain.ai.provider.ProviderId
  * server-side knows better, and [callDetailed] is where it says so — see
  * [ServedBy]. It has a default body, so implementing [call] alone remains
  * complete.
+ *
+ * ## Caching the system prompt
+ *
+ * A provider that caches only at a breakpoint the request names needs to be
+ * told where the system prompt stops being the same from call to call.
+ * [callWithPromptBoundary] carries that, also with a default body. Ampere
+ * never sets a cache marker itself: how one is written is the endpoint's
+ * affair, and [ChatCompletionRequest] has nowhere to put it.
  *
  * ## Streaming
  *
@@ -124,6 +133,42 @@ interface UpstreamLlmClient {
         completion = call(request, configuration),
         served = null,
     )
+
+    /**
+     * [callDetailed], plus where the stable part of the system prompt ends
+     * (AMPR-525). This is the method
+     * [AgentLLMService][link.socket.ampere.agents.domain.reasoning.AgentLLMService]
+     * calls.
+     *
+     * The boundary is a hint. [request] is complete without it, and
+     * [SystemPrompt.text] is exactly the content of [request]'s system
+     * message, so the default body drops the hint and calls [callDetailed]:
+     * **every existing implementation sends what it sent before.** Override it
+     * to mark the end of [SystemPrompt.stable] in the provider's own terms,
+     * sending [SystemPrompt.stable] and [SystemPrompt.changing] untrimmed in
+     * place of the system message.
+     *
+     * [SystemPrompt.stable] is empty when nothing about the prompt is known to
+     * last, as for a call with no spark stack behind it. There is no
+     * breakpoint to set then.
+     *
+     * A client that wraps another has to override this and pass
+     * [systemPrompt] on, or the client inside it is never told. One written
+     * with `by` delegation has the opposite trouble: the inner client's method
+     * is the one that runs, past whatever the wrapper does in [call] or
+     * [callDetailed], so it has to override this too.
+     *
+     * @param request As [call].
+     * @param configuration As [callDetailed].
+     * @param systemPrompt [request]'s system message in its two parts.
+     * @return As [callDetailed].
+     */
+    @AmpereStableApi
+    suspend fun callWithPromptBoundary(
+        request: ChatCompletionRequest,
+        configuration: AIConfiguration,
+        systemPrompt: SystemPrompt,
+    ): UpstreamCompletion = callDetailed(request, configuration)
 }
 
 /**

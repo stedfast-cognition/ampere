@@ -329,8 +329,8 @@ open class SparkBasedAgent<S : AgentState>(
             config = agentConfiguration,
             actorId = id,
             eventApi = _eventApi,
-            activePromptProvider = { currentSystemPrompt },
             runId = _runId,
+            activeSystemPromptProvider = { currentSystemPromptParts },
         ) {
             agentRole = "Spark-Based Agent (${affinity.name})"
             // AMPR-400: the narrowed set, read live on every call — not

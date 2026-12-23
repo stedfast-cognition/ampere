@@ -25,6 +25,12 @@ last_verified: 2026-12-21
 > with env-var interpolation for `repositoryRoot`. The old `RoleSpark` Kotlin
 > singleton hierarchy has been removed.
 
+> **2026-12-21 (AMPR-525):** the stack says where the part that lasts the run ends.
+> `SparkStack.renderSystemPrompt` returns a `SystemPrompt(stable, changing)`, and
+> `buildSystemPrompt` is its `text`, the two joined. `AutonomousAgent.currentSystemPromptParts`
+> carries it to `AgentLLMService`, which hands it to
+> `UpstreamLlmClient.callWithPromptBoundary`. See **What the boundary promises**.
+
 > **2026-12-21 (AMPR-524):** `buildSystemPrompt` renders what lasts the run first, so a
 > provider can cache it: header, the base text of every spark that lasts the run,
 > `recalledContext`, those sparks' sections for the current phase, then the sparks that
@@ -252,6 +258,25 @@ A provider caches a prompt only up to the first byte that differs from an earlie
 all six phases, with or without recall, whatever the task. That holds only while the set
 of `RUN` sparks does — pushing or popping one mid-run changes them.
 
+### What the boundary promises
+
+`SparkStack.renderSystemPrompt(currentPhase, preamble, recalledContext)` returns the same
+prompt as `SystemPrompt(stable, changing)`: `stable` is 1 and 2 above, `changing` is 3 to 5.
+It promises three things (AMPR-525):
+
+- **The parts join to the prompt.** `stable + changing` is exactly what `buildSystemPrompt`
+  returns for the same arguments, and, with the call site's message joined on, exactly the
+  system message in the request. The `---` between the two belongs to `changing`.
+- **`stable` is the same bytes on every call a seat makes while its affinity, `preamble` and
+  `RUN` sparks stay the same**, whatever the phase, the recall, the task and the call site.
+  It is per seat: two seats of one run have two.
+- **An empty `stable` is no promise at all.** That is what a call with no spark stack behind
+  it gets, and one whose `activePromptProvider` returned a bare string.
+
+It is a hint, not an instruction. It does not say the prompt is worth caching, or long
+enough for a provider to cache, and Ampere sets no cache marker. A transport that ignores
+it sends what it always sent.
+
 `SparkStack.buildSystemPrompt(currentPhase, preamble)` renders a trimmed
 `preamble` plus a `---` separator ahead of the cognitive-context header, so a
 host that must speak first does not concatenate around the header and cannot
@@ -284,7 +309,8 @@ exceed parent permissions, so adding a Spark is monotone safe.
 
 - `agents/domain/cognition/Spark.kt` — the interface; not sealed (subpackages need to extend). Its companion carries `fromMarkdown`, the public markdown entry.
 - `agents/domain/cognition/MarkdownSpark.kt` — the `Spark` a markdown body becomes, plus `splitMarkdownSparkBody`: the one definition of the `## When <Phase>` heading rules.
-- `agents/domain/cognition/SparkStack.kt` — composition; `buildSystemPrompt(phase, preamble, recalledContext)` concatenates every spark's contribution and per-phase section, what lasts the run first; `effectiveAgentRole()` concatenates role fragments; `effectiveRequestedTools()` unions; `effectiveAllowedTools()` intersects; intersection-then-union semantics for file access.
+- `agents/domain/cognition/SparkStack.kt` — composition; `buildSystemPrompt(phase, preamble, recalledContext)` concatenates every spark's contribution and per-phase section, what lasts the run first; `renderSystemPrompt(…)` is the same prompt as a `SystemPrompt`, its boundary marked; `effectiveAgentRole()` concatenates role fragments; `effectiveRequestedTools()` unions; `effectiveAllowedTools()` intersects; intersection-then-union semantics for file access.
+- `agents/domain/cognition/SystemPrompt.kt` — `stable` and `changing`, and `text`, the two joined (AMPR-525).
 - `agents/domain/cognition/FileAccessScope.kt` — read/write/forbidden patterns, the pure-`commonMain` glob matcher (`matches`), the gate (`allowsRead` / `allowsWrite` / `forbiddingPattern`), and subsumption-aware `intersect`.
 - `agents/domain/cognition/CognitiveAffinity.kt` — Spark selection signals.
 - `agents/domain/cognition/sparks/ProjectSpark.kt`, `AmpereProjectSpark.kt` — project-level context; `ProjectSpark.kt` also adapts `"project"` fixtures and resolves env-var interpolation.
@@ -333,6 +359,7 @@ exceed parent permissions, so adding a Spark is monotone safe.
 - **A markdown spark narrows nothing.** `MarkdownSpark.allowedTools` and `fileAccessScope` are `null`, always. `requestedToolIds` from a `tools` key is a request, not a grant. A public factory that let a caller's prose set an allow-list would hand a consumer a widening lever, since nothing above it in the stack vetoes.
 - **Sparks are pure data.** No Kotlin lambdas on the `Spark` interface — behavioral guidance is expressed as markdown in `promptContribution` / `phaseContributions`, interpreted by the LLM. This is what makes a `.spark.md` file a complete, shareable unit of customization.
 - **What lasts the run is rendered first, and nothing that changes is rendered ahead of it.** The text up to `recalledContext` is byte-identical at every phase, with and without recall, and with different tasks (AMPR-524). Anything new `buildSystemPrompt` renders that varies by phase, task, call or recall goes behind the `RUN` sparks; that includes the header, which is why a phase spark's `agentRole` is rendered beside that spark and not in the `**Role:**` line at the top. `SparkStackPromptOrderTest` pins it.
+- **The boundary is where the renderer put it, never where a reader found it.** `renderStablePart` takes only the `RUN` sparks and the preamble, so a phase, a recall or a per-call spark cannot reach it; keep those out of its parameters. `buildSystemPrompt` is `renderSystemPrompt(…).text`, so the two cannot drift.
 - **A spark declares its lifetime; the stack never tests for its type.** `SparkStack` reads `Spark.lifetime` only, so a consumer's own per-call spark is placed exactly as `TaskSpark` and `PhaseSpark` are.
 - **Composition is additive, not exclusive.** When `N` sparks are on the stack, `buildSystemPrompt` includes contributions from all `N` — not "the topmost wins". `effectiveAgentRole` concatenates fragments with `" + "` (e.g. `Code Writer + Cooking Domain`). `effectiveRequestedTools` unions.
 
@@ -348,6 +375,7 @@ exceed parent permissions, so adding a Spark is monotone safe.
 - **Build a Spark from markdown outside the module** — `Spark.fromMarkdown(id = "Consumer:charter", body = markdown)`, optionally with `frontmatter = mapOf("tools" to "read_code_file, write_code_file")` and `contributeRole = true` for a `role` key. No flag gates it, and no bundled fixture is involved.
 - **Make a markdown spark per-call** — `Spark.fromMarkdown` returns a `RUN` spark. Delegate to it: `object : Spark by markdownSpark { override val lifetime get() = SparkLifetime.PHASE }`.
 - **Put a consumer's charter ahead of the stack** — `stack.buildSystemPrompt(phase, preamble = charter)` rather than `charter + stack.buildSystemPrompt(phase)`.
+- **Find where the cacheable part of a prompt ends** — `stack.renderSystemPrompt(…).stable`, or `agent.currentSystemPromptParts.stable`. In a transport, override `UpstreamLlmClient.callWithPromptBoundary` (see [CognitiveRelay](cognitive-relay.md)).
 - **Apply a Spark transiently** — `SparkStack.push(spark)` and ensure a matching `pop` in `finally`. `PhaseSparkManager` handles this for phase boundaries.
 - **Compose a per-agent stack** — declarative role spark + `ProjectSpark` at agent construction, then `PhaseSpark` pushed/popped per phase (potentially multiple when declarative library is active), then `TaskSpark` pushed/popped per task.
 - **Inspect the active stack** — subscribe to `SparkAppliedEvent` / `SparkRemovedEvent` on the bus, or read `SparkStack.current`.
@@ -368,6 +396,8 @@ exceed parent permissions, so adding a Spark is monotone safe.
 - **Forbidding a file extension to stop a role writing it.** `forbiddenPatterns` is one list for reads and writes both, so forbidding `**/*.kt` also stops the role reading Kotlin — which is what `role-operations` did to an agent holding `read_code_file`. Leave the extension out of the write allow-list instead.
 - **Using `java.nio.file.PathMatcher` for the glob matcher.** It is JVM-only, and `ampere-core` also targets Android, iOS, JS and wasmJs. `FileAccessScope.matches` is pure `commonMain` for that reason, and the pattern syntax is deliberately small enough not to need an `expect`/`actual` per platform.
 - **Leaving a per-call spark at the default lifetime.** It still renders, so nothing looks wrong, but it sits among the sparks that last the run and every push or pop of it changes the text a provider had cached.
+- **Splitting the finished prompt on a heading.** Headings and separators are the stack's to change, and a consumer that matches them finds out only when its cache stops hitting. Read `SystemPrompt.stable`.
+- **Trimming `stable` or `changing` before joining them.** The whitespace at the boundary is part of the prompt; trimmed, the parts no longer join to what `buildSystemPrompt` returns.
 - **Assuming a phase section reads next to its spark's base text.** It did until AMPR-524. The recalled context and every later spark now sit between them, so "as above" in a `## When Planning` section points at something else.
 - **Re-implementing the `## When <Phase>` split in a consumer.** That is what AMPR-392 closed: the rules are small enough to re-derive and subtle enough to re-derive *wrongly* (four headings instead of six, a section that swallows the appendix behind it, a `## When nothing matches` silently eaten). Call `Spark.fromMarkdown`.
 - **Concatenating around `buildSystemPrompt` to get a charter in first.** The prompt's separator structure is the stack's; a caller gluing text to the front of the returned string owns a `---` it cannot see. Pass `preamble`.

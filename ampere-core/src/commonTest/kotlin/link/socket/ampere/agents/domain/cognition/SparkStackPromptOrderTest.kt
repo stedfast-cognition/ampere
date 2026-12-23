@@ -75,6 +75,36 @@ class SparkStackPromptOrderTest {
         }
     }
 
+    /** AMPR-525: the same claim, made by the stack rather than found by a reader. */
+    @Test
+    fun `the rendered parts join to the prompt and the stable one never moves`() {
+        for (preamble in listOf(null, "# Host")) {
+            val stable = seat.buildSystemPrompt(preamble = preamble)
+
+            for (phase in listOf(null) + CognitivePhase.entries) {
+                for (recalled in listOf(null, "# Recalled context")) {
+                    val stack = seat.with(
+                        TaskSpark.simple(taskId = "t", title = "t", description = "t"),
+                        PerCallSpark(SparkLifetime.PHASE, "Domain guidance.", agentRole = "Cook at $phase"),
+                    )
+                    val parts = stack.renderSystemPrompt(phase, preamble, recalled)
+
+                    assertEquals(stable, parts.stable, "$preamble / $phase / $recalled moved the stable part")
+                    assertEquals(stack.buildSystemPrompt(phase, preamble, recalled), parts.text)
+                    assertTrue(parts.changing.startsWith("\n---\n\n"), "the rule goes with what it introduces")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a stack with nothing that changes has an empty changing part`() {
+        val parts = seat.renderSystemPrompt()
+
+        assertEquals("", parts.changing)
+        assertEquals(seat.buildSystemPrompt(), parts.stable)
+    }
+
     @Test
     fun `the parts come in order whatever order the sparks were pushed in`() {
         val prompt = SparkStack.withAffinity(CognitiveAffinity.ANALYTICAL)

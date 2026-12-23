@@ -6,6 +6,7 @@ import kotlinx.datetime.Clock
 import link.socket.ampere.agents.config.AgentConfiguration
 import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.RunId
+import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.CognitiveEvent
 import link.socket.ampere.agents.domain.event.EventId
@@ -59,7 +60,7 @@ import link.socket.ampere.plug.permission.UserGrants
  *
  * Usage:
  * ```kotlin
- * val reasoning = AgentReasoning.create(config, actorId, eventApi, activePromptProvider) {
+ * val reasoning = AgentReasoning.create(config, actorId, eventApi) {
  *     agentRole = "Spark-Based Agent (ANALYTICAL)"
  *     availableTools = { effectiveTools }
  *
@@ -84,9 +85,16 @@ class AgentReasoning private constructor(
     private val mockResponses: MockReasoningResponses? = null,
     private val activePromptProvider: (() -> String?)? = null,
     private val runId: RunId? = null,
+    private val activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
 ) {
     private val llmService: AgentLLMService? = config?.let {
-        AgentLLMService(it, eventApi, activePromptProvider, it.upstreamLlmClient)
+        AgentLLMService(
+            agentConfiguration = it,
+            eventApi = eventApi,
+            activePromptProvider = activePromptProvider,
+            upstreamLlmClient = it.upstreamLlmClient,
+            activeSystemPromptProvider = activeSystemPromptProvider,
+        )
     }
     private val perceptionEvaluator: PerceptionEvaluator? = llmService?.let { PerceptionEvaluator(it) }
     private val planGenerator: PlanGenerator? = llmService?.let { PlanGenerator(it) }
@@ -534,6 +542,10 @@ class AgentReasoning private constructor(
 
         /**
          * Creates an AgentReasoning instance with the given configuration.
+         *
+         * [activePromptProvider] and [activeSystemPromptProvider] are the two forms
+         * [AgentLLMService] takes the live system prompt in; pass at most one. Only the
+         * second carries the boundary a caching transport needs (AMPR-525).
          */
         fun create(
             config: AgentConfiguration,
@@ -541,6 +553,7 @@ class AgentReasoning private constructor(
             eventApi: AgentEventApi? = null,
             activePromptProvider: (() -> String?)? = null,
             runId: RunId? = null,
+            activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
             configure: ReasoningSettingsBuilder.() -> Unit,
         ): AgentReasoning {
             val builder = ReasoningSettingsBuilder(actorId)
@@ -551,6 +564,7 @@ class AgentReasoning private constructor(
                 eventApi = eventApi,
                 activePromptProvider = activePromptProvider,
                 runId = runId,
+                activeSystemPromptProvider = activeSystemPromptProvider,
             )
         }
 
