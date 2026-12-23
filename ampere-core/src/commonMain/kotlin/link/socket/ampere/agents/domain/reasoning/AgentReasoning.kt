@@ -223,6 +223,12 @@ class AgentReasoning private constructor(
      *   hosted run passes it on a cycle that re-entered at PERCEIVE, where it renders as the
      *   "Observed since the last cycle" block after the work already done. Null — the default,
      *   and what every other caller passes — renders nothing.
+     * @param recallInActivePrompt whether the active prompt already carries what Recall found
+     *   (AMPR-527). Forwarded to [PlanGenerator.generate] unchanged: a hosted run passes true
+     *   when its host seat has a "# Recalled context" section, and the planning prompt then
+     *   leaves its own knowledge block out. False — the default, and what every other caller
+     *   passes — renders [relevantKnowledge] in the planning prompt, the only place those
+     *   callers' recall reaches a model. Pass [relevantKnowledge] either way.
      */
     suspend fun generatePlan(
         task: Task,
@@ -233,6 +239,7 @@ class AgentReasoning private constructor(
         cycle: Int = 1,
         availableTools: Set<Tool<*>>? = null,
         observed: String? = null,
+        recallInActivePrompt: Boolean = false,
     ): Plan {
         // Use mock response if available
         mockResponses?.planGenerator?.let { generator ->
@@ -252,6 +259,7 @@ class AgentReasoning private constructor(
             priorResults = priorResults,
             cycle = cycle,
             observed = observed,
+            recallInActivePrompt = recallInActivePrompt,
         ) ?: throw IllegalStateException("No plan generator configured")
     }
 
