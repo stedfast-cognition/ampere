@@ -50,6 +50,7 @@ import link.socket.ampere.agents.execution.describeResult
 import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.agents.tools.registry.ToolRegistry
+import link.socket.ampere.llm.UpstreamRefusal
 
 /**
  * Contract for autonomous agents.
@@ -755,6 +756,11 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
      * is why the walk ended — the same rule `PlanExecutor` applies to the steps of one
      * plan, which this path hands it one at a time.
      *
+     * A step whose model call was refused for a reason no retry can help ends it by the same
+     * rule (AMPR-529): the steps after it would each have a call refused in turn, and an
+     * ordinary failure before it must not hide why the walk stopped. A refusal a retry can
+     * help is an ordinary failure, and the walk goes on.
+     *
      * A skipped step — a tool that ran and had nothing to do — is handed on to the steps
      * after it as skipped, and counts for nothing in the walk's outcome (AMPR-446). That is
      * `PlanExecutor`'s rule too, and so is what a walk of nothing but skips settles to: a
@@ -762,8 +768,9 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
      *
      * @param plan The plan containing tasks to execute
      * @return The combined outcome of all tasks in the plan — a hold if a step held,
-     *   else the first step that did not succeed, else the last step's outcome, skipped
-     *   steps aside; a success that did nothing if every step was skipped.
+     *   the refused step's failure if a step was refused for good, else the first step that
+     *   did not succeed, else the last step's outcome, skipped steps aside; a success that
+     *   did nothing if every step was skipped.
      */
     override suspend fun executePlan(
         plan: Plan,
@@ -783,7 +790,7 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
             val startedAt = Clock.System.now()
             val outcome = executeTaskWithSpark(task, priorResults.toList())
             priorResults += outcome.asPriorResult(task, startedAt)
-            if (outcome is ExecutionOutcome.Held) return outcome
+            if (outcome is ExecutionOutcome.Held || outcome.finalRefusal != null) return outcome
             // A skipped step did nothing, so it neither succeeds nor fails the walk
             // (AMPR-446): the same as in `PlanExecutor`'s fold.
             if (outcome is StepOutcome.Skipped) {
@@ -844,7 +851,9 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
      *
      * A failure is recorded as non-critical because this walk does not stop at one —
      * it runs every step and reports the first that did not succeed. Marking it
-     * critical would claim the plan was cut short when it was not.
+     * critical would claim the plan was cut short when it was not. The one failure that
+     * does cut it short, a final refusal (AMPR-529), has no next step to be told about it.
+     * A refusal a retry can help is carried on the record.
      *
      * The origin is the outcome's own ([contentOrigin], AMPR-453): a spark-based agent's
      * step comes back as a one-step plan's fold, which carries the step's origin with its
@@ -878,6 +887,7 @@ abstract class AutonomousAgent<S : AgentState> : Agent<S>, NeuralAgent<S> {
                 error = detail,
                 isCritical = false,
                 origin = origin,
+                refusal = carriedRefusal,
             )
             // Ahead of the `else`, which would record a step waiting on a person as done.
             is ExecutionOutcome.Held -> StepOutcome.Held(
@@ -1091,3 +1101,19 @@ private class RevisionedStateFlow<S>(
     override suspend fun collect(collector: FlowCollector<S>): Nothing =
         revisions.collect { collector.emit(it.state) }
 }
+
+/** The transport's refusal this outcome carries, or null when it carries none (AMPR-520). */
+private val Outcome.carriedRefusal: UpstreamRefusal?
+    get() = when (this) {
+        is ExecutionOutcome.NoChanges.Failure -> refusal
+        is StepOutcome.Failure -> refusal
+        else -> null
+    }
+
+/**
+ * The refusal this outcome failed on when no retry can help it, or null (AMPR-529): the next
+ * model call will be refused for the same reason, so whatever is walking steps, agents or
+ * ticks has nothing left to try.
+ */
+internal val Outcome.finalRefusal: UpstreamRefusal?
+    get() = carriedRefusal?.takeUnless { it.retryCanHelp }

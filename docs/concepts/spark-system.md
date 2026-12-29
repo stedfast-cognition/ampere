@@ -11,7 +11,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/definition/AutonomousAgent.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/definition/SparkBasedAgent.kt
 related: [PropelLoop, CognitiveRelay, PlugPermissions, CognitionTrace, HostedRun]
-last_verified: 2026-12-21
+last_verified: 2026-12-29
 ---
 
 > **2026-05-17 (AMPR-165):** Declarative `.spark.md` documents now use JSON
@@ -24,6 +24,11 @@ last_verified: 2026-12-21
 > `project-ampere.spark.md` supplies the canonical Ampere project context
 > with env-var interpolation for `repositoryRoot`. The old `RoleSpark` Kotlin
 > singleton hierarchy has been removed.
+
+> **2026-12-29 (AMPR-529):** `AutonomousAgent.executePlan` stops at a step whose model call
+> was refused for good, as it does at a held one. The steps it never reaches push no
+> `TaskSpark`, and the refused step's own is popped before the walk returns, so the stack is
+> left as a finished walk leaves it. See [PropelLoop](propel-loop.md).
 
 > **2026-12-21 (AMPR-525):** the stack says where the part that lasts the run ends.
 > `SparkStack.renderSystemPrompt` returns a `SystemPrompt(stable, changing)`, and

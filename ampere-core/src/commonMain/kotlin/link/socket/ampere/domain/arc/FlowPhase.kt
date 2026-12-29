@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.definition.Agent
 import link.socket.ampere.agents.definition.AutonomousAgent
+import link.socket.ampere.agents.definition.finalRefusal
 import link.socket.ampere.agents.domain.memory.KnowledgeWithScore
 import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.reasoning.Idea
@@ -16,15 +17,24 @@ import link.socket.ampere.agents.domain.reasoning.Plan
 import link.socket.ampere.agents.domain.state.AgentState
 import link.socket.ampere.agents.domain.status.TaskStatus
 import link.socket.ampere.agents.domain.task.Task
+import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.propel.GoalCompletion
 import link.socket.ampere.propel.TickPhases
 import link.socket.ampere.propel.runAgentTick
 
+/**
+ * What Flow did, whole or partial.
+ *
+ * @property refusal The transport's refusal that ended Flow, set exactly when
+ *   [terminationReason] is [TerminationReason.MODEL_REFUSED] (AMPR-529). A refusal a retry can
+ *   help does not end Flow, and is on its agent's outcome only.
+ */
 data class FlowResult(
     val completedGoals: List<GoalNode>,
     val finalTick: Int,
     val agentOutcomes: Map<String, List<Outcome>>,
     val terminationReason: TerminationReason,
+    val refusal: UpstreamRefusal? = null,
 )
 
 enum class TerminationReason {
@@ -36,6 +46,13 @@ enum class TerminationReason {
 
     /** A caller asked for a graceful stop via [FlowPhase.stop] / `AmpereRuntime.stop()`. */
     MANUAL_STOP,
+
+    /**
+     * The transport refused a model call for a reason no retry can help — the account is out of
+     * credit, the credentials are not valid — so Flow ended before the next agent's turn
+     * (AMPR-529). [FlowResult.refusal] says which. Pulse still runs, as after a [MANUAL_STOP].
+     */
+    MODEL_REFUSED,
 
     /** The Flow coroutine was cancelled; the tick loop bailed at its next cancellation point. */
     CANCELLED,
@@ -121,6 +138,10 @@ class FlowPhase(
     @Volatile
     private var terminationReason: TerminationReason? = null
 
+    /** The final refusal an agent's turn ended on, which ends Flow (AMPR-529). */
+    @Volatile
+    private var refusal: UpstreamRefusal? = null
+
     suspend fun execute(): FlowResult {
         try {
             // Inside the `try` so a rejected configuration is labelled ERROR in the snapshot,
@@ -145,7 +166,12 @@ class FlowPhase(
                 executeTick()
                 currentTick++
 
-                if (sharedContext.isGoalTreeComplete()) {
+                // Ahead of the goal check: an agent refused after another met the goal still
+                // leaves a run whose outcome is a failure, and this is why.
+                if (refusal != null) {
+                    isComplete = true
+                    terminationReason = TerminationReason.MODEL_REFUSED
+                } else if (sharedContext.isGoalTreeComplete()) {
                     isComplete = true
                     terminationReason = TerminationReason.GOAL_COMPLETE
                 }
@@ -177,6 +203,7 @@ class FlowPhase(
         finalTick = currentTick,
         agentOutcomes = sharedContext.agentOutcomes.mapValues { it.value.toList() },
         terminationReason = terminationReason ?: TerminationReason.MANUAL_STOP,
+        refusal = refusal,
     )
 
     private suspend fun executeTick() {
@@ -184,6 +211,8 @@ class FlowPhase(
 
         for (agent in agentOrder) {
             executeAgentTick(agent)
+            // The next agent's calls would be refused as this one's was (AMPR-529).
+            if (refusal != null) return
             syncAtBarrier()
         }
     }
@@ -247,6 +276,7 @@ class FlowPhase(
 
         // Record outcome in shared context
         sharedContext.recordOutcome(agent.id, outcome)
+        refusal = outcome.finalRefusal
 
         // Check if this outcome completes the current goal
         evaluateGoalCompletion(outcome)
