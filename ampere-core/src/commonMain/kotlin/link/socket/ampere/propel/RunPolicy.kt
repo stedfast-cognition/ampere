@@ -69,6 +69,8 @@ import link.socket.ampere.memory.RecallSource
  *   resistance and the step runs. `RunHost.open` refuses a rule whose kind the Breaker has
  *   no evaluation for (`Breaker.canEvaluate`), naming it and its origin, rather than open a
  *   run whose every step would fail closed. The default holds none.
+ * @property stepResults Which earlier results a step is handed when it runs (AMPR-536). See
+ *   [StepResults]; the default hands every step every result.
  */
 @AmpereStableApi
 data class RunPolicy(
@@ -83,6 +85,7 @@ data class RunPolicy(
     val observe: ObservePolicy = ObservePolicy(),
     val cadence: PhaseCadence = PhaseCadence(),
     val rules: List<RunRule> = emptyList(),
+    val stepResults: StepResults = StepResults.All,
 ) {
 
     init {
@@ -94,6 +97,42 @@ data class RunPolicy(
             "a capped cycle runs at least one step; got $maxStepsPerCycle"
         }
     }
+}
+
+/**
+ * Which of the run's earlier results a step is handed (AMPR-536): what reaches its tool as
+ * `ExecutionRequest.priorResults`, and so what its parameter prompt or its reasoning call is
+ * shown.
+ *
+ * It narrows what a *step* is handed and nothing else. The host seat still plans over every
+ * result, OBSERVE still reads every one, and `RunResult.stepOutcomes` and a held run's record
+ * still carry them all.
+ */
+@AmpereStableApi
+enum class StepResults {
+
+    /**
+     * Every result the run has so far, from this cycle and the ones before it. The default,
+     * and what a tool that reads `priorResults` for itself may be relying on.
+     */
+    All,
+
+    /**
+     * Only the results of the steps this one's `Task.Step.dependsOn` names.
+     *
+     * Direct parents only: a step that needs step 1's result as well as step 2's names both,
+     * even when step 2 depends on step 1. A step that names none is handed none. The planner
+     * is asked for `dependsOn` in place of `requiresPreviousStep`, and told that a step sees
+     * only what it names.
+     *
+     * A dependency is on a step of the same plan, so on a later cycle no step is handed an
+     * earlier cycle's result: the planner, which is shown them all, is told to put what a
+     * step needs from them in its description.
+     *
+     * A goal that is a `Task.CodeChange` plans `Task.CodeChange` steps, which have no
+     * `dependsOn` to name anything with. Those are handed every result, as under [All].
+     */
+    Dependencies,
 }
 
 /**

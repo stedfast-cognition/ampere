@@ -8,7 +8,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/service/AgentService.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/internal/DefaultAgentService.kt
 related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions]
-last_verified: 2026-12-22
+last_verified: 2026-12-29
 ---
 
 # Hosted Run
@@ -238,7 +238,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
 17. **A failed step skips only its dependents; a run that did part of its work is
     `Partial`** (AMPR-450, row H20 (a) and (b) as ruled on 2026-10-11). The planner's
     `requiresPreviousStep` is parsed into `Task.Step.dependsOn`: `true` is a dependency on
-    the step immediately before, `false` or missing is none (the prompt is unchanged).
+    the step immediately before, `false` or missing is none. A `dependsOn` array of step
+    numbers is read on every plan too, wins over it, and can name several earlier steps
+    (AMPR-536); a number that is not an earlier step is dropped.
     When a step fails, every step that depends on it, directly or through another
     skipped step, ends `StepOutcome.Skipped("depends on failed step <id>")` naming the
     step that actually failed, and every independent step still runs. The run does this
@@ -256,6 +258,19 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     LEARN records the outcome for every status but `Held` and stores Knowledge — the
     extracted learnings and the `ModelBacked` evaluation — only for `Succeeded`; a
     `Partial` run's task ends `TaskFailed`, as it did when such a run was `Failed`.
+    The same field decides what a step is **handed** when the consumer says so
+    (AMPR-536): under `RunPolicy.stepResults = StepResults.Dependencies`, `dispatch` passes
+    a step only the results of the steps it names — direct parents only, none for a step
+    that names none — and the plan schema asks for `dependsOn` in place of
+    `requiresPreviousStep`. A parent the gate trimmed is absent, and is no reason to skip.
+    The host keeps everything: PLAN's "work already done" block, OBSERVE,
+    `RunResult.stepOutcomes` and the held record carry every result. A dependency names a
+    step of the same plan, so a later cycle's step is handed nothing from an earlier cycle;
+    the planner is told to put what it needs from there in the step's description. The steps
+    of a `Task.CodeChange` goal have no `dependsOn`, so they are handed everything and the
+    planner is not asked. The default, `StepResults.All`, hands every step every result and
+    leaves the plan prompt byte-identical, because a consumer's tool may read
+    `ExecutionRequest.priorResults` for itself.
 18. **A run says whether it has shown a model outside content** (AMPR-453, row H24).
     Every step result carries a `ContentOrigin`: the tool's `resultOrigin` — `External`
     unless a `FunctionTool` declares `Own`, never `Own` for an MCP tool — and for a
@@ -620,7 +635,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
 | `HostedAgent` | Who fills a seat: id, role, sparks, charter, `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies) |
 | `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`. `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
-| `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30) |
+| `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17) |
 | `RunRule` | `rule: Rule`, `hardness: Hardness`, `origin: String` — one consumer rule every step of the run is admitted against (AMPR-512). `origin` (`"principal"`, `"group"`, an Arc id) is carried, never interpreted, and not on the record: `StepAdmitted` names the rule by `Breaker.ruleName`. `Breaker.canEvaluate(rule)` says which kinds `open` accepts |
 | `PhaseCadence` / `PerceiveCadence` / `RecallCadence` / `LearnCadence` | When PERCEIVE, RECALL and LEARN run again inside a run (AMPR-481, row N4; AMPR-483, rows N3–N5; AMPR-484, row N8). `PerceiveCadence { OncePerRun, Record, WhenDrifted(moveAbove), EveryCycle, WhenMoved }` and `LearnCadence { AtClose, Record, WhenLesson(keepAbove), EveryCycle }` are sealed so acting values arrive without a break; `RecallCadence { OncePerRun, WithPerceive }`. `Record` is one decision call per executed cycle on the host seat carrying up to two questions; nothing moves and `RunResult` is identical. `WhenDrifted(moveAbove)` — `moveAbove` strictly in (0, 1), no default — is the same one call, read by `DriftReceptor`, plus one PERCEIVE model call for every cycle whose verdict was not `Holds`; `PerceiveCadence.EveryCycle` is one PERCEIVE per executed cycle with no judge; `PerceiveCadence.WhenMoved` — the recommended first acting value (AMPR-487) — is no decision call for drift and one PERCEIVE for every cycle after which the Field moved, its verdict from the judgeless `DriftReceptor`, with the lesson question, if asked, in a request of its own; `WithPerceive` is one RECALL beside every re-run PERCEIVE. `LearnCadence.WhenLesson(keepAbove)` — `keepAbove` strictly in (0, 1), no default — is the same one call again, the lesson question riding in the receptor's request, plus one deterministic knowledge row per seat that ran in a successful cycle whose `p(true)` reached the threshold, tagged `cycle:<n>`; `LearnCadence.EveryCycle` is those rows after every successful cycle with no judge. Neither touches the close-time LEARN. `open` refuses `Record`, `WhenDrifted` and `WhenLesson` on a host seat with no transport, and `Record`, `WhenDrifted` and `WhenMoved` with `FieldScope.Off` or a host with no `FieldService`; `WhenMoved` needs no transport, and the two `EveryCycle`s need nothing |
 | `DriftReceptor` | `internal class DriftReceptor(reasoning, moveAbove: Double?, clip, alsoAsk) : Probe<RunDrift>` (`propel/DriftReceptor.kt`, AMPR-483): the decision-backed probe of AMPR-381 J6. `evaluate` is `Holds` with no call for an empty delta, `Violated` with no call for a delta of only `PROTECTED` rows, else one `decide` under OBSERVE read against `moveAbove` — `Violated` at or above, `Holds` below — and `Undetermined(EVIDENCE_UNREADABLE)` for a self-reported or missing distribution or a transport that threw. Evaluated inside a `ProbeSuite` over the host's door under the run id; the lesson question rides in `alsoAsk` and comes back on `judgments`. A null `moveAbove` is no judge (`WhenMoved`, AMPR-487): the first two rules hold, any other non-empty delta is `Violated("moved: n changes …")`, nothing is asked, and `alsoAsk` must be empty |
@@ -1017,8 +1032,9 @@ dependents and the `Partial` status were approved the same day and are built by 
 after it, not only its dependents; a cancelled run is still `Failed`, with no separate
 `Cancelled` status (the row's text named one, and it was not asked about); the per-tool idempotency key
 (run id + step id) received no ruling and is not built; dependents on the Arc path are out
-of scope, because `FlowPhase` runs one step per tick; and `dependsOn` is only ever the
-previous step, because that is all `requiresPreviousStep` can say. Resuming a held run
+of scope, because `FlowPhase` runs one step per tick; and `dependsOn` was only ever the
+previous step, because that is all `requiresPreviousStep` can say, until AMPR-536 let a plan
+name several. Resuming a held run
 (rows H29–H32) is built by AMPR-431 (invariants 24–26). What it does *not* come with:
 performing the held action, deciding when a hold expires, and telling the person — all
 the consumer's; raising an `AgentPause` for a held step, or unifying `HeldRunStore` with

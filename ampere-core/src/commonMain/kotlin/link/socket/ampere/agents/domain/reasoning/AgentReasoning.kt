@@ -229,6 +229,11 @@ class AgentReasoning private constructor(
      *   leaves its own knowledge block out. False — the default, and what every other caller
      *   passes — renders [relevantKnowledge] in the planning prompt, the only place those
      *   callers' recall reaches a model. Pass [relevantKnowledge] either way.
+     * @param namesDependencies whether the plan is asked for `dependsOn`, the numbers of the
+     *   earlier steps each step needs, in place of `requiresPreviousStep` (AMPR-536).
+     *   Forwarded to [PlanGenerator.generate] unchanged: a hosted run passes true under
+     *   `StepResults.Dependencies`. False — the default, and what every other caller passes —
+     *   leaves the prompt byte-identical.
      */
     suspend fun generatePlan(
         task: Task,
@@ -240,6 +245,7 @@ class AgentReasoning private constructor(
         availableTools: Set<Tool<*>>? = null,
         observed: String? = null,
         recallInActivePrompt: Boolean = false,
+        namesDependencies: Boolean = false,
     ): Plan {
         // Use mock response if available
         mockResponses?.planGenerator?.let { generator ->
@@ -260,6 +266,7 @@ class AgentReasoning private constructor(
             cycle = cycle,
             observed = observed,
             recallInActivePrompt = recallInActivePrompt,
+            namesDependencies = namesDependencies,
         ) ?: throw IllegalStateException("No plan generator configured")
     }
 

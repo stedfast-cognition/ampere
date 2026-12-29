@@ -1,7 +1,9 @@
 package link.socket.ampere.agents.domain.reasoning
 
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.Instant
 import link.socket.ampere.agents.config.AgentConfiguration
@@ -21,6 +23,9 @@ import link.socket.ampere.domain.ai.provider.AIProvider_Google
  * read it back. `true` is a dependency on the step immediately before; `false`, a
  * missing key, and `true` on a first step with nothing before it are no dependency.
  * The prompt itself is unchanged — `PlanningPromptGoldenTest` pins its bytes.
+ *
+ * AMPR-536: a step can also name any earlier steps by number, in a `dependsOn` array. The
+ * parser reads it on every plan; the prompt asks for it only when the caller says to.
  */
 class PlanGeneratorDependsOnTest {
 
@@ -57,15 +62,7 @@ class PlanGeneratorDependsOnTest {
             task = task,
             ideas = emptyList(),
             agentRole = "Engineer",
-            priorResults = listOf(
-                StepOutcome.Success(
-                    id = "step-1-task-1",
-                    stepDescription = "searched",
-                    startTimestamp = Instant.fromEpochSeconds(0),
-                    endTimestamp = Instant.fromEpochSeconds(0),
-                    details = "found it",
-                ),
-            ),
+            priorResults = listOf(EARLIER_RESULT),
             cycle = 2,
         )
 
@@ -96,17 +93,114 @@ class PlanGeneratorDependsOnTest {
         )
     }
 
-    private fun generatorRespondingWith(response: String): PlanGenerator = PlanGenerator(
+    @Test
+    fun `a dependsOn array names every earlier step the step needs`() = runTest {
+        assertEquals(
+            listOf("step-1-task-1", "step-3-task-1"),
+            dependenciesOfStepFour(""""dependsOn": [1, 3]"""),
+        )
+    }
+
+    @Test
+    fun `a dependsOn number that is not an earlier step is dropped`() = runTest {
+        assertEquals(
+            listOf("step-2-task-1"),
+            dependenciesOfStepFour(""""dependsOn": [4, 2, 5, 0, -1, 2, null, "the search", [1]]"""),
+            "itself, a later step, zero, a negative, a repeat and anything that is not a number",
+        )
+    }
+
+    @Test
+    fun `a dependsOn array wins over requiresPreviousStep and an empty one means none`() = runTest {
+        assertEquals(
+            listOf("step-1-task-1"),
+            dependenciesOfStepFour(""""dependsOn": [1], "requiresPreviousStep": true"""),
+        )
+        assertEquals(
+            emptyList(),
+            dependenciesOfStepFour(""""dependsOn": [], "requiresPreviousStep": true"""),
+        )
+    }
+
+    @Test
+    fun `a dependsOn that is not an array leaves requiresPreviousStep to answer`() = runTest {
+        assertEquals(
+            listOf("step-3-task-1"),
+            dependenciesOfStepFour(""""dependsOn": null, "requiresPreviousStep": true"""),
+        )
+    }
+
+    @Test
+    fun `the prompt asks for dependsOn only when told to`() = runTest {
+        val byDefault = promptFor(namesDependencies = false)
+        assertContains(byDefault, "\"requiresPreviousStep\": true/false")
+        assertFalse("dependsOn" in byDefault, byDefault)
+
+        val asked = promptFor(namesDependencies = true)
+        assertContains(asked, "\"dependsOn\": [numbers of earlier steps]")
+        assertContains(asked, "A step is shown the results of the steps it lists and no others")
+        assertFalse("requiresPreviousStep" in asked, asked)
+        assertFalse("Work already done" in asked, "a first cycle has none to speak of")
+    }
+
+    @Test
+    fun `a later cycle's planner is told earlier work cannot be listed`() = runTest {
+        val asked = promptFor(namesDependencies = true, priorResults = listOf(EARLIER_RESULT))
+
+        assertContains(asked, "Work already done is not a step of this plan and cannot be listed.")
+    }
+
+    /** What step 4 of a plan depends on when its dependency keys are [keys]. */
+    private suspend fun dependenciesOfStepFour(keys: String): List<String> {
+        val free = """{ "description": "Read", "toolToUse": null }"""
+        val plan = generatorRespondingWith(
+            """{ "steps": [$free, $free, $free, { "description": "Draft", "toolToUse": null, $keys }, $free] }""",
+        ).generate(task = task, ideas = emptyList(), agentRole = "Engineer")
+
+        assertEquals(5, plan.tasks.size, "the plan parsed")
+        return (plan.tasks[3] as Task.Step).dependsOn
+    }
+
+    private suspend fun promptFor(
+        namesDependencies: Boolean,
+        priorResults: List<StepOutcome> = emptyList(),
+    ): String {
+        val prompts = mutableListOf<String>()
+        generatorRespondingWith(FOUR_STEPS, prompts).generate(
+            task = task,
+            ideas = emptyList(),
+            agentRole = "Engineer",
+            priorResults = priorResults,
+            namesDependencies = namesDependencies,
+        )
+        return prompts.single()
+    }
+
+    private fun generatorRespondingWith(
+        response: String,
+        prompts: MutableList<String> = mutableListOf(),
+    ): PlanGenerator = PlanGenerator(
         AgentLLMService(
             agentConfiguration = AgentConfiguration(
                 agentDefinition = WriteCodeAgent,
                 aiConfiguration = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6),
-                llmProvider = { response },
+                llmProvider = { prompt ->
+                    prompts += prompt
+                    response
+                },
             ),
         ),
     )
 
     private companion object {
+        val EARLIER_RESULT = StepOutcome.Success(
+            id = "step-1-task-1",
+            stepDescription = "searched",
+            startTimestamp = Instant.fromEpochSeconds(0),
+            endTimestamp = Instant.fromEpochSeconds(0),
+            details = "found it",
+        )
+
         const val FOUR_STEPS = """
             {
               "steps": [

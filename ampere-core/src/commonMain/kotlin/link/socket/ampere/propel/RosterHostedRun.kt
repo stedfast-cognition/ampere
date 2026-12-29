@@ -821,6 +821,10 @@ internal class RosterHostedRun(
      * (AMPR-527). It is read off the seat rather than off [recalled], because a section can
      * hold a consumer's corpus alone. With no section the planner says it has no past
      * knowledge, as it always did.
+     *
+     * Under [StepResults.Dependencies] it is asked which steps each step depends on
+     * (AMPR-536), unless the goal is a [Task.CodeChange]: the steps of such a plan have
+     * nowhere to keep the answer, and [resultsFor] hands them everything.
      */
     private suspend fun generatePlan(cycle: Int, ideas: List<Idea>, observed: String?): Plan =
         host.agent.reasoningUnit.generatePlan(
@@ -833,6 +837,7 @@ internal class RosterHostedRun(
             availableTools = planTools,
             observed = observed,
             recallInActivePrompt = host.agent.recalledContext != null,
+            namesDependencies = policy.stepResults == StepResults.Dependencies && goal !is Task.CodeChange,
         )
 
     /**
@@ -1491,6 +1496,10 @@ internal class RosterHostedRun(
      * and every later step of the plan is skipped without being dispatched. Neither is a
      * fault, and recording one as a failure would put a fault in the trace that did not
      * happen. Anything else the check refused stays the failure the engine reported.
+     *
+     * Of [priorResults], the step is handed the ones [resultsFor] keeps (AMPR-536), and
+     * [readExternalContent] is raised for those alone: a result withheld from the step was
+     * not shown.
      */
     private suspend fun dispatch(step: Task, priorResults: List<StepOutcome>): StepResult {
         val description = step.planStepDescription ?: step.id
@@ -1508,7 +1517,8 @@ internal class RosterHostedRun(
         val seat = seatFor(step)
         seatsThatRan += seat.role
         cycleSeats += seat.role
-        aboutToShow(priorResults)
+        val handed = resultsFor(step, priorResults)
+        aboutToShow(handed)
         val argumentGate = StepArgumentGate.forStep(step, policy.planGate)
         val result = try {
             seat.phases.withPhase(CognitivePhase.EXECUTE, runId, cyclesUsed) {
@@ -1517,7 +1527,7 @@ internal class RosterHostedRun(
                         agent = seat.agent,
                         step = step,
                         parentTask = goal,
-                        priorResults = priorResults,
+                        priorResults = handed,
                         runRules = runRules,
                     )
                 }
@@ -1564,6 +1574,21 @@ internal class RosterHostedRun(
         }
         return if (coroutineContext.isActive && !quotaReached()) result.copy(isCritical = false) else result
     }
+
+    /**
+     * What of [priorResults] the policy hands [step], in the order given (AMPR-536): all of
+     * it, or under [StepResults.Dependencies] the results of the steps it names. A parent the
+     * [PlanGate] trimmed has no result and is simply absent. A step that is not a [Task.Step]
+     * cannot name a parent, so it is handed everything rather than left blind.
+     */
+    private fun resultsFor(step: Task, priorResults: List<StepOutcome>): List<StepOutcome> =
+        when (policy.stepResults) {
+            StepResults.All -> priorResults
+            StepResults.Dependencies -> {
+                val parents = (step as? Task.Step)?.dependsOn ?: return priorResults
+                priorResults.filter { it.id in parents }
+            }
+        }
 
     /**
      * Whether a run quota is reached now, read from the record as the seat's Breaker reads
