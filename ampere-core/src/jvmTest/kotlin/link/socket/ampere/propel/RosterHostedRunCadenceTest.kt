@@ -51,6 +51,8 @@ import link.socket.ampere.llm.decide.DecisionResponse
 import link.socket.ampere.llm.decide.DeterministicDecisionClient
 import link.socket.ampere.llm.decide.Question
 import link.socket.ampere.llm.decide.UpstreamDecisionClient
+import link.socket.ampere.memory.RecallSource
+import link.socket.ampere.memory.Recalled
 import link.socket.ampere.probe.ProbeId
 import link.socket.ampere.probe.UndeterminedCause
 import link.socket.ampere.probe.Verdict
@@ -208,6 +210,41 @@ class RosterHostedRunCadenceTest {
         assertEquals(2, assertNotNull(perception).cycle, "the cell holds the last PERCEIVE: cycle 2's")
         assertEquals(2, assertNotNull(recall).cycle)
         assertEquals(64, perception.inputDigest.length)
+    }
+
+    /** AMPR-533: what a seat recalled is replaced with the host's, not left from the cycle before. */
+    @Test
+    fun `WithPerceive recalls again for every seat under SeatRecall Own`() = runBlocking<Unit> {
+        val asks = CopyOnWriteArrayList<Set<String>>()
+        val corpus = RecallSource { _, scopes, _ ->
+            asks += scopes
+            val title = "ask ${asks.size}"
+            listOf(Recalled(id = title, title = title, text = "saved", score = 0.5))
+        }
+        val host = hostSeat(decision = null) { planStep("Think it over", null, SCOUT_ROLE.value) }
+        val scoutTransport = CountingUpstreamLlmClient(fixedAnswer { "thought" })
+        val run = openRun(
+            host,
+            runHost = runHost(field = null),
+            policy = RunPolicy(
+                cycles = 2,
+                recall = RecallPolicy(sources = listOf(corpus), seats = SeatRecall.Own),
+                cadence = PhaseCadence(perceive = PerceiveCadence.EveryCycle, recall = RecallCadence.WithPerceive),
+            ),
+            scout = scoutSeat(scoutTransport, scopes = setOf(SCOUT_SCOPE)),
+        )
+        run.execute()
+        run.close()
+
+        assertEquals(List(2) { setOf(SCOUT_SCOPE) }, asks, "the scout's scopes, once per RECALL; the host has none")
+        assertEquals(
+            listOf(HOST_ID, SCOUT_ID, HOST_ID, SCOUT_ID),
+            rows(run.runId).filter { decode(it) is MemoryEvent.KnowledgeRecalled }.map { it.source_id },
+        )
+        assertEquals(2, hostPhasesEntered(run.runId).count { it == CognitivePhase.RECALL }, "one phase per RECALL")
+        val (first, second) = scoutTransport.prompts
+        assertTrue("ask 1" in first, first)
+        assertTrue("ask 2" in second && "ask 1" !in second, second)
     }
 
     @Test
@@ -711,8 +748,8 @@ class RosterHostedRunCadenceTest {
         fun planPrompts(): List<String> = transport.prompts.filter { it.contains("planning module") }
     }
 
-    private fun hostSeat(decision: UpstreamDecisionClient?): Seat {
-        val transport = CountingUpstreamLlmClient(hostAnswers { planJson(searchStep()) })
+    private fun hostSeat(decision: UpstreamDecisionClient?, step: () -> String = ::searchStep): Seat {
+        val transport = CountingUpstreamLlmClient(hostAnswers { planJson(step()) })
         return Seat(
             HostedAgent(
                 id = HOST_ID,
@@ -726,12 +763,16 @@ class RosterHostedRunCadenceTest {
         )
     }
 
-    private fun scoutSeat(): HostedAgent = HostedAgent(
+    private fun scoutSeat(
+        transport: CountingUpstreamLlmClient = CountingUpstreamLlmClient(fixedAnswer { "unused" }),
+        scopes: Set<String> = emptySet(),
+    ): HostedAgent = HostedAgent(
         id = SCOUT_ID,
         role = SCOUT_ROLE,
         charter = "You are the scout of this run.",
         aiConfiguration = AI_CONFIGURATION,
-        upstreamLlmClient = CountingUpstreamLlmClient(fixedAnswer { "unused" }),
+        upstreamLlmClient = transport,
+        recallScopes = scopes,
     )
 
     private fun roster(): Roster = RosterConfig(
@@ -750,9 +791,14 @@ class RosterHostedRunCadenceTest {
         field = field,
     )
 
-    private suspend fun openRun(host: Seat, runHost: RunHost, policy: RunPolicy): HostedRun = runHost.open(
+    private suspend fun openRun(
+        host: Seat,
+        runHost: RunHost,
+        policy: RunPolicy,
+        scout: HostedAgent = scoutSeat(),
+    ): HostedRun = runHost.open(
         roster = roster(),
-        seats = mapOf(HOST_ROLE to host.descriptor, SCOUT_ROLE to scoutSeat()),
+        seats = mapOf(HOST_ROLE to host.descriptor, SCOUT_ROLE to scout),
         goal = goal(GOAL_TEXT, id = GOAL_ID),
         tools = tools(),
         policy = policy,
@@ -828,6 +874,7 @@ class RosterHostedRunCadenceTest {
         const val SDK_ID = "hosted-run-cadence-test-sdk"
         const val HOST_ID = "seat-host"
         const val SCOUT_ID = "seat-scout"
+        const val SCOUT_SCOPE = "archive"
         const val SEARCH_TOOL = "search"
         const val SEARCH_RESULT = "found three earlier messages"
         const val GOAL_TEXT = "Answer the thread"

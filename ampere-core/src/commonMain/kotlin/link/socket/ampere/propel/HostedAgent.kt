@@ -54,21 +54,23 @@ import link.socket.ampere.roster.RoleId
  *   a call says so at construction rather than egressing to a provider by accident.
  *   Pass [BundledUpstreamLlmClient][link.socket.ampere.llm.BundledUpstreamLlmClient]
  *   to opt into the direct per-provider call.
- * @property memory This seat's durable memory: `knowledge` is what RECALL reads and
- *   what LEARN writes, `outcomes` is where the run's own outcome is recorded. Null
+ * @property memory This seat's durable memory: `knowledge` is what RECALL reads — the
+ *   host seat's alone unless [RecallPolicy.seats] is [SeatRecall.Own] — and what LEARN
+ *   writes, `outcomes` is where the run's own outcome is recorded. Null
  *   gives a seat with no memory — RECALL finds nothing and LEARN stores nothing, and
  *   the run still closes. Ampere's own `KnowledgeStore` has a holder on every row
  *   since AMPR-417, but a seat writes PUBLIC by default and PUBLIC rows are every
  *   Subject's, so two seats sharing one store still recall each other's knowledge;
- *   per-seat separation is whatever the consumer's store scopes (AMPR-385 row H22, no
- *   verdict).
+ *   per-seat separation is whatever the consumer's store scopes (AMPR-385 row H22, whose
+ *   write half has no verdict).
  * @property recallScopes The tags this seat's RECALL reads under (AMPR-394). They are
  *   the `MemoryContext.tags` of the knowledge query *and* the scopes every
  *   [RecallSource][link.socket.ampere.memory.RecallSource] the run was given is asked
  *   with. Empty — the default — is memory only: a corpus query with no scope is a
  *   request for the whole corpus, which is not a recall, so the sources are not asked
- *   at all. Only the host seat's is read, because RECALL is one phase of the run
- *   rather than one per seat — the same reason only the verifier's [probes] run.
+ *   at all. By default only the host seat's is read, and every seat is told what the
+ *   host recalled; with [SeatRecall.Own] on [RecallPolicy.seats] each seat recalls under
+ *   its own (AMPR-533).
  * @property affinity How this seat thinks, the base of its prompt beneath the sparks.
  * @property probes Predicates this seat evaluates in OBSERVE, as the roster's
  *   verifier. Only the verifier seat's probes run, and only when the roster names one
