@@ -13,8 +13,10 @@ import link.socket.ampere.api.AmpereExperimentalApi
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.api.service.FieldService
 import link.socket.ampere.goal.GoalBranch
+import link.socket.ampere.roster.PromptRef
 import link.socket.ampere.roster.RoleId
 import link.socket.ampere.roster.Roster
+import link.socket.ampere.roster.RosterPrompts
 
 /**
  * Opens runs over a roster (AMPR-385 row H1, amended 2026-10-07).
@@ -57,7 +59,11 @@ interface RunHost {
      * nothing here imposes a timeout.
      *
      * @param roster The seats and which of them hosts. Only [Roster.host],
-     *   [Roster.all] and [Roster.verifier] are read.
+     *   [Roster.all] and [Roster.verifier] are read. Of each filled seat's
+     *   [RoleConfig][link.socket.ampere.roster.RoleConfig] the run reads `id`, `tools`,
+     *   `execution` — recorded on the plan's steps, not routed on — and, when the seat has
+     *   no [HostedAgent.charter], `instructions` (AMPR-552). `title` and `reviews` are not
+     *   read.
      * @param seats Who fills each seat. Must contain [Roster.host]; a role with no
      *   seat is a role this run does not use, and a seat naming a role the roster
      *   does not hold is a mistake worth failing on.
@@ -175,7 +181,8 @@ interface RunHost {
      * resume.
      *
      * @param runId The run that held — [RunResult.runId], or [HeldRunSummary.runId].
-     * @param roster As for [open]. Its host must be the role that hosted the held run.
+     * @param roster As for [open], its roles' instructions included. Its host must be the
+     *   role that hosted the held run.
      * @param seats As for [open], and validated the same way. They need not be the same
      *   agents, but a seat a remaining step was assigned to should be filled, and a step
      *   whose tool its seat no longer has fails as it would in any run.
@@ -301,6 +308,15 @@ private fun seatsByRole(seats: List<HostedAgent>): Map<RoleId, HostedAgent> {
  *   prompt, and takes one more inside OBSERVE after each executed cycle. Nothing is written
  *   and no event is added. Null, the default, is a host whose runs never read the Field,
  *   whatever their policy says — byte-identical to a host from before the slot existed.
+ * @param prompts What a role's
+ *   [RoleConfig.instructions][link.socket.ampere.roster.RoleConfig.instructions] say
+ *   (AMPR-552). Asked once per opened or resumed run for each seat with no
+ *   [HostedAgent.charter], before anything is built; the text becomes that seat's first spark,
+ *   named `Instructions:<id>@v<version>`. Null or blank for a reference it does not know, which
+ *   adds nothing to the seat. Defaults to [RosterPrompts.text], which knows only the bundled
+ *   roster's prompts: a consumer with prompts of its own passes its own function, falling back
+ *   to that one if it wants both. `{ null }` resolves nothing, so a seat is told only what its
+ *   [HostedAgent] says.
  */
 @AmpereStableApi
 @OptIn(AmpereExperimentalApi::class)
@@ -311,6 +327,7 @@ fun rosterRunHost(
     heldRuns: HeldRunStore? = null,
     goalBranch: ((AgentEventApi) -> GoalBranch)? = null,
     field: FieldService? = null,
+    prompts: (PromptRef) -> String? = RosterPrompts::text,
 ): RunHost = RosterRunHost(
     createEventApi = createEventApi,
     agentScope = agentScope,
@@ -318,4 +335,5 @@ fun rosterRunHost(
     heldRuns = heldRuns,
     goalBranch = goalBranch,
     field = field,
+    prompts = prompts,
 )

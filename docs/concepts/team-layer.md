@@ -8,7 +8,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/domain/event/RoomEvent.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/events/messages/MessageChannel.kt
 related: [EventSerialBus, ChiProtocol, Emission, Probe, DomainCanon, HostedRun]
-last_verified: 2026-10-10
+last_verified: 2026-12-29
 ---
 
 # Team Layer
@@ -94,10 +94,12 @@ Three pressures shaped the cut:
 - **A standup is a Meeting.** `MeetingEvent.MeetingStarted` and `MeetingCompleted` (primitives-only `MeetingOutcome`s) go through the door; the row is written when a `MeetingRepository` is supplied. `MeetingOrchestrator` is not used: its `scheduleMeeting` requires a future wall-clock time.
 - **Blueprint vocabulary lives in prompts and fixtures.** No type in `roster`, `room` or `standup` names a part, a finish or a CFM. `RosterPrompts` and the eval fixture do.
 - **Prompts are versioned.** Editing a prompt bumps its `PromptRef.version`; old text stays reachable from `RosterPrompts.text` until nothing references it.
+- **`instructions` is a reference, and whoever runs the seat resolves it.** A hosted run asks its host's `prompts` function (`rosterRunHost`, `RosterPrompts::text` by default) and stacks the text as the seat's first spark, only when the seat has no `HostedAgent.charter` (AMPR-552; [HostedRun](hosted-run.md), invariant 32). The bundled catalogue knows the six Blueprint prompts and nothing else: a consumer's own `PromptRef`, and the one the team DSL mints per role, resolve to null there and add nothing.
 - **An undetermined verdict never renders as resolved.** `RoomTranscript` and the vent replay gate both refuse it.
 
 ## Common operations
 
+- **Give a role its words** — `instructions = PromptRef("acme.scout", 1)` on the `RoleConfig`, and `rosterRunHost(prompts = { ref -> myPrompts[ref] ?: RosterPrompts.text(ref) })` on the host. On `AmpereInstance.runs`, which takes no `prompts`, pass the text as the seat's `HostedAgent.charter` instead.
 - **Author a roster** — `RosterConfig(host = planner.id, roles = listOf(planner, inspector), verifier = inspector.id)`; `@Serializable`, so it reads back out of the file the rest of a consumer's workflow is declared in. To assign verdict threads too, implement `Roster` and override `resolverFor`; nothing else on the interface is abstract.
 - **Author one from Swift** — `RoleConfig.of(id:title:instructions:tools:reviews:execution:)` and `RosterConfig.of(host:roles:verifier:)` take plain `String` ids. `RoleId` is an inline value class, which the Objective-C export erases to `Any?` and whose companion it does not export, so the constructors are unreachable from Swift and these factories are the whole authoring surface. A bad roster still fails as a `require`, which terminates rather than throwing into Swift — validate before you build one there.
 - **Give a seat a model and an effort** — `RoleConfig(..., execution = ExecutionAssignment(model = "…", effort = EffortLevel.HIGH))`, then pass each of that seat's calls through `routingContext.withSeat(seat)`. The consumer's `RelayConfig` turns the tag into a route: `RoutingRule.ByTag(ExecutionTags.model("…"), configuration)`.
