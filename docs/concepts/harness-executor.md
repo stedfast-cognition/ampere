@@ -6,7 +6,7 @@ tracked_sources:
   - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/executor/**
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/execution/tools/ToolHarnessCodeChange.kt
 related: [PropelLoop, HostedRun, SparkSystem, CancellationAddress, CognitionTrace, MemoryProvenance]
-last_verified: 2026-10-29
+last_verified: 2026-12-29
 ---
 
 # HarnessExecutor
@@ -18,8 +18,8 @@ handed to an external agent process over the Agent Client Protocol (ACP), admitt
 Breaker like any other step, bounded by the spark's `FileAccessScope`, and recorded with the
 harness as the performer. `AcpCodeExecutor` is the first `CodeExecutor` implementation, and
 `AcpCodeExecutor.openCode(...)` binds it to OpenCode (`opencode acp`);
-`AcpCodeExecutor.claudeCode(...)` binds it to Claude Code through Zed's ACP adapter
-(`npx @zed-industries/claude-code-acp`); and `AcpCodeExecutor.junie(...)` binds it to
+`AcpCodeExecutor.claudeCode(...)` binds it to Claude Code through its ACP adapter
+(`npx @agentclientprotocol/claude-agent-acp@0.120.1`); and `AcpCodeExecutor.junie(...)` binds it to
 JetBrains' Junie CLI (`junie --acp=true`, AMPR-500). A planner reaches it
 through one built-in tool, `harness_code_change`, and a `RoutedExecutor` in front of the
 engine's single executor slot sends that tool to the harness and everything else to the
@@ -184,13 +184,15 @@ Three pressures fix the shape:
   `cwd` set to the request's checkout, and the audit observes that checkout.
 - **Bind Claude Code** — the same router, with
   `AcpCodeExecutor.claudeCode(environment = mapOf("ANTHROPIC_API_KEY" to key))` as the
-  harness. The command defaults to `npx @zed-industries/claude-code-acp`; pass `command` for an
-  installed adapter or a pinned version. The key goes in `environment`, never in `command`,
-  where `ps` shows it. `npx` stays alive as the adapter's parent, which is why the spawn goes
-  through `ProcessGroups`: `close()` ends the group, adapter included. There is no
-  `kind: claude-code` in the YAML yet; a `claude-code:` entry with `kind: acp`, `binary: npx`
-  and `arguments: ["@zed-industries/claude-code-acp"]` (the default `[acp]` would be wrong)
-  binds the same command under the same id.
+  harness. The command defaults to `npx @agentclientprotocol/claude-agent-acp@0.120.1`,
+  pinned because the adapter releases often and its usage reporting has changed between
+  versions (AMPR-561); pass `command` for an installed adapter or another version. The key
+  goes in `environment`, never in `command`, where `ps` shows it. `npx` stays alive as the
+  adapter's parent, which is why the spawn goes through `ProcessGroups`: `close()` ends the
+  group, adapter included. There is no `kind: claude-code` in the YAML yet; a `claude-code:`
+  entry with `kind: acp`, `binary: npx` and
+  `arguments: ["@agentclientprotocol/claude-agent-acp@0.120.1"]` (the default `[acp]` would be
+  wrong) binds the same command under the same id.
 - **Bind OpenCode from YAML, for the CLI** — the same router, built by `AmpereContext` over
   `FunctionExecutor.create()` and bound to the CLI's workspace; `ampere status` lists each
   harness with its health:

@@ -10,14 +10,18 @@ import link.socket.ampere.agents.execution.executor.acp.StdioAcpTransport
 const val CLAUDE_CODE_EXECUTOR_ID: ExecutorId = "claude-code"
 
 /**
- * How [claudeCode] launches the agent when the caller names no command: Zed's ACP adapter for
- * Claude Code, run through `npx`. Claude Code does not speak ACP itself; the adapter wraps the
- * Claude Code SDK as an ACP agent on stdio.
+ * How [claudeCode] launches the agent when the caller names no command: the Agent Client Protocol
+ * project's adapter for Claude Code, run through `npx` (Node 22 or later). Claude Code does not
+ * speak ACP itself; the adapter wraps the Claude Agent SDK as an ACP agent on stdio.
+ *
+ * The version is pinned because the adapter releases often and what it reports about a turn's
+ * usage has changed between versions (AMPR-561). Move it on purpose, not by whatever `npx` finds.
  */
-internal val CLAUDE_CODE_ACP_COMMAND: List<String> = listOf("npx", "@zed-industries/claude-code-acp")
+internal val CLAUDE_CODE_ACP_COMMAND: List<String> =
+    listOf("npx", "@agentclientprotocol/claude-agent-acp@0.120.1")
 
 /**
- * The second harness: Claude Code as an ACP agent, through Zed's adapter on stdio (AMPR-499,
+ * The second harness: Claude Code as an ACP agent, through its ACP adapter on stdio (AMPR-499,
  * AMPR-444).
  *
  * The same [AcpCodeExecutor] as [openCode], with its own id and command line: [command] is
