@@ -115,7 +115,7 @@ class ReasoningEffortPolicyTest {
     fun `models that take no effort from ampere are sent none`() {
         // gpt-5.4 defaults to `none` and keeps its sampling parameters there.
         listOf(
-            AIModel_Gemini.Flash_2_5,
+            AIModel_Gemini.Flash_Lite_2_5,
             AIModel_Claude.Opus_5_5,
             AIModel_OpenAI.GPT_5_4,
             AIModel_OpenAI.GPT_4_1,

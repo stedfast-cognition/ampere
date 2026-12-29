@@ -36,7 +36,7 @@ class DispatchingUpstreamLlmClientTest {
     private val localConfig = AIConfiguration_Default(AIProvider_Anthropic, AIModel_Claude.Sonnet_5)
 
     // Google stands in for a metered cloud provider.
-    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5)
+    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6)
 
     // OpenAI stands in for a gated-but-metered provider (availability flag alone routes local).
     private val gatedConfig = AIConfiguration_Default(AIProvider_OpenAI, AIModel_OpenAI.GPT_4_1)
@@ -44,7 +44,7 @@ class DispatchingUpstreamLlmClientTest {
     private fun registry() = InMemoryModelDescriptorRegistry(
         seed = listOf(
             descriptor(AIModel_Claude.Sonnet_5.name, AIProvider_Anthropic.id, cost = CostPolicy.Free, gated = true),
-            descriptor(AIModel_Gemini.Flash_2_5.name, AIProvider_Google.id, cost = CostPolicy.Metered, gated = false),
+            descriptor(AIModel_Gemini.Flash_3_6.name, AIProvider_Google.id, cost = CostPolicy.Metered, gated = false),
             descriptor(AIModel_OpenAI.GPT_4_1.name, AIProvider_OpenAI.id, cost = CostPolicy.Metered, gated = true),
         ),
     )
@@ -199,7 +199,7 @@ class DispatchingUpstreamLlmClientTest {
 
         assertEquals(
             InferenceLocality.CLOUD,
-            client.localityOf(AIProvider_Google.id, AIModel_Gemini.Flash_2_5.name),
+            client.localityOf(AIProvider_Google.id, AIModel_Gemini.Flash_3_6.name),
         )
         assertEquals(
             InferenceLocality.CLOUD,

@@ -38,7 +38,7 @@ class RoutingEventTest {
     fun `RouteSelected summary contains provider and model`() {
         val decision = RoutingDecision(
             providerName = "Google",
-            modelName = "gemini-2.5-flash",
+            modelName = "gemini-3.6-flash",
             matchedRule = "phase:PERCEIVE",
         )
         val event = RoutingEvent.RouteSelected(
@@ -54,7 +54,7 @@ class RoutingEventTest {
             formatUrgency = { "[${it.name}]" },
             formatSource = { when (it) { is EventSource.Agent -> it.agentId; else -> "Unknown" } },
         )
-        assertTrue(summary.contains("Google/gemini-2.5-flash"))
+        assertTrue(summary.contains("Google/gemini-3.6-flash"))
         assertTrue(summary.contains("PERCEIVE"))
         assertTrue(summary.contains("phase:PERCEIVE"))
     }
@@ -113,7 +113,7 @@ class RoutingEventTest {
     fun `RouteFallback summary contains failed and fallback providers`() {
         val fallbackDecision = RoutingDecision(
             providerName = "Google",
-            modelName = "gemini-2.5-flash",
+            modelName = "gemini-3.6-flash",
             matchedRule = "default",
             isFallback = true,
         )
@@ -134,7 +134,7 @@ class RoutingEventTest {
             formatSource = { when (it) { is EventSource.Agent -> it.agentId; else -> "Unknown" } },
         )
         assertTrue(summary.contains("Anthropic/claude-sonnet-5"))
-        assertTrue(summary.contains("Google/gemini-2.5-flash"))
+        assertTrue(summary.contains("Google/gemini-3.6-flash"))
         assertTrue(summary.contains("rate limited"))
     }
 

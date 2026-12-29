@@ -23,7 +23,7 @@
                 "failedModel": "apple-foundation-models-on-device",
                 "fallbackDecision": {
                     "providerName": "Google",
-                    "modelName": "gemini-2.5-flash",
+                    "modelName": "gemini-2.5-flash-lite",
                     "matchedRule": "capability:google",
                     "isFallback": true
                 },
@@ -49,7 +49,7 @@
                 "phase": null,
                 "decision": {
                     "providerName": "Google",
-                    "modelName": "gemini-2.5-flash",
+                    "modelName": "gemini-2.5-flash-lite",
                     "matchedRule": "capability:google",
                     "isFallback": true
                 },
@@ -74,13 +74,13 @@
                 "phase": null,
                 "decision": {
                     "providerName": "Google",
-                    "modelName": "gemini-2.5-flash",
+                    "modelName": "gemini-2.5-flash-lite",
                     "matchedRule": "capability:google",
                     "isFallback": true
                 },
-                "tier": "NORMAL",
+                "tier": "LOW",
                 "estimatedWattCost": 0.007,
-                "candidateCount": 39,
+                "candidateCount": 31,
                 "runnerUpProvider": "Google",
                 "runnerUpWattCost": 0.007,
                 "savingsVsRunnerUp": 0.0,
@@ -90,5 +90,5 @@
         }
     ],
     "droppedEventCount": 0,
-    "producerVersion": "0.23.0"
+    "producerVersion": "0.28.0"
 }

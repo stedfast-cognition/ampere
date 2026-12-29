@@ -28,8 +28,8 @@ import link.socket.ampere.util.logWith
  *
  * When the first match is capability-based, selection is cost-aware (AMPR-210):
  * among all capable [RoutingRule.ByCapability] candidates the relay resolves to
- * the cheapest by cost-per-Watt (stable tie-break by `modelName`) and emits a
- * [RoutingEvent.RouteResolved]. A capability rule whose provider is capable but
+ * the cheapest by cost-per-Watt (at the same cost the lower rung, then `modelName`)
+ * and emits a [RoutingEvent.RouteResolved]. A capability rule whose provider is capable but
  * gated out by local availability (AMPR-207) is skipped — it does not match and
  * is not a cost candidate — and the relay emits [RoutingEvent.RouteFallback] for
  * the local-preferred route it routed around. Every other rule keeps pure
@@ -183,8 +183,8 @@ class CognitiveRelayImpl(
 
     /**
      * Among the [RoutingRule.ByCapability] rules whose target model satisfies
-     * [context]'s requirement, the cheapest by cost-per-Watt (stable tie-break by
-     * `modelName`). Returns `null` when no registry is wired or nothing matches.
+     * [context]'s requirement, the cheapest by cost-per-Watt (at the same cost
+     * the lower rung, then `modelName`). Returns `null` when no registry is wired or nothing matches.
      */
     private suspend fun selectCheapestCapable(
         rules: List<RoutingRule>,

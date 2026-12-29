@@ -20,7 +20,7 @@ class CognitiveRelayPassthroughTest {
 
     private val geminiConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
 
     @Test
@@ -45,7 +45,7 @@ class CognitiveRelayPassthroughTest {
         )
 
         val result = CognitiveRelayPassthrough.resolve(context, geminiConfig)
-        assertEquals(AIModel_Gemini.Flash_2_5, result.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.model)
     }
 
     @Test

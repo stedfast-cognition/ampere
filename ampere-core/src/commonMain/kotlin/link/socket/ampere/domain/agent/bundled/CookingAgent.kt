@@ -26,7 +26,7 @@ data object CookingAgent : AgentDefinition.Bundled(
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
             AIModel_Gemini.Flash_Lite_2_5,
-            aiConfiguration(AIModel_OpenAI.GPT_4o_mini),
+            aiConfiguration(AIModel_OpenAI.GPT_6_Luna),
             aiConfiguration(AIModel_Claude.Haiku_4_5),
         )
     },

@@ -62,7 +62,7 @@ class LocalInferenceRelayIntegrationTest {
     private val localConfig = AIConfiguration_Default(AIProvider_Anthropic, AIModel_Claude.Sonnet_5)
 
     // Google stands in for the cloud "grid" provider: metered, full capabilities.
-    private val gridConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5)
+    private val gridConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6)
 
     // The agent's static fallback, used only when no rule matches.
     private val agentFallback = AIConfiguration_Default(AIProvider_OpenAI, AIModel_OpenAI.GPT_4_1)
@@ -80,7 +80,7 @@ class LocalInferenceRelayIntegrationTest {
                 availabilityGated = true,
             ),
             ModelDescriptor(
-                modelName = AIModel_Gemini.Flash_2_5.name,
+                modelName = AIModel_Gemini.Flash_3_6.name,
                 providerId = AIProvider_Google.id,
                 capabilities = setOf(
                     ProviderCapability.WORLD_KNOWLEDGE,

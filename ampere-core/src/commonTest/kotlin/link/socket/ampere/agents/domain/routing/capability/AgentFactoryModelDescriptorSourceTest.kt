@@ -32,11 +32,11 @@ class AgentFactoryModelDescriptorSourceTest {
 
     private val customModelConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
 
     private val customDescriptor = ModelDescriptor(
-        modelName = AIModel_Gemini.Flash_2_5.name,
+        modelName = AIModel_Gemini.Flash_3_6.name,
         providerId = AIProvider_Google.id,
         capabilities = emptySet(),
         reasoning = RelativeReasoning.HIGH,
@@ -82,7 +82,7 @@ class AgentFactoryModelDescriptorSourceTest {
         )
 
         assertIs<RoutingResolution.Success>(result)
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
     }
 
     @Test

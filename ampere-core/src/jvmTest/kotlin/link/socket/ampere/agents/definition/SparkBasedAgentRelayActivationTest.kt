@@ -117,12 +117,12 @@ class SparkBasedAgentRelayActivationTest {
         assertEquals("code-response", response)
 
         // Floor respected: the relay selected the cheapest catalog model whose
-        // rung clears THREE — Gemini 2.5 Pro (Google, the cheapest provider,
+        // rung clears THREE — Gemini 3.8 Flash (Google, the cheapest provider,
         // rung THREE). It must NOT have downgraded to a sub-floor model.
         val selectedConfig = client.lastConfig.get()
         assertNotNull(selectedConfig, "the outbound client must have been called with a resolved config")
         assertEquals(
-            AIModel_Gemini.Pro_2_5.name,
+            AIModel_Gemini.Flash_3_8.name,
             selectedConfig.model.name,
             "relay should resolve to the cheapest rung>=THREE model in the catalog",
         )
@@ -132,14 +132,14 @@ class SparkBasedAgentRelayActivationTest {
         assertEquals(1, routeSelected.size, "exactly one RouteSelected must fire on the live relay path")
         val decision = (routeSelected.first() as RoutingEvent.RouteSelected).decision
         assertEquals(AIProvider_Google.name, decision.providerName)
-        assertEquals(AIModel_Gemini.Pro_2_5.name, decision.modelName)
+        assertEquals(AIModel_Gemini.Flash_3_8.name, decision.modelName)
 
         assertTrue(
             routeResolved.isNotEmpty(),
             "cost-aware capability selection must emit RouteResolved",
         )
         val resolved = routeResolved.first() as RoutingEvent.RouteResolved
-        assertEquals(AIModel_Gemini.Pro_2_5.name, resolved.decision.modelName)
+        assertEquals(AIModel_Gemini.Flash_3_8.name, resolved.decision.modelName)
         assertTrue(resolved.candidateCount > 1, "multiple catalog models clear THREE, so >1 candidate")
     }
 

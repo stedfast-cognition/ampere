@@ -19,10 +19,10 @@ import link.socket.ampere.domain.tool.ProvidedTool
 /**
  * The Claude models Ampere ships an entry for.
  *
- * Only models Anthropic still serves are listed. Retired IDs are removed rather
- * than kept as documentation — a model in this catalog is a model the relay may
- * route to, and routing to a retired ID can only fail (AMPR-326). Use [Custom]
- * to address a model that has no entry here.
+ * [ALL_MODELS] holds only models Anthropic still serves — a model in it is a model
+ * the relay may route to, and routing to a retired ID can only fail (AMPR-326). An
+ * entry retired since then stays callable but deprecated, outside [ALL_MODELS]
+ * (AMPR-530). Use [Custom] to address a model that has no entry here.
  */
 sealed class AIModel_Claude(
     override val name: String,
@@ -43,6 +43,8 @@ sealed class AIModel_Claude(
         limits = Opus_4_5_LIMITS,
     )
 
+    /** Shut down by Anthropic on 2026-11-30, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated("Anthropic shut claude-sonnet-4-5-20250929 down on 2026-11-30; every call to it fails. Use Sonnet_5_5.")
     data object Sonnet_4_5 : AIModel_Claude(
         name = Sonnet_4_5_NAME,
         displayName = Sonnet_4_5_DISPLAY_NAME,
@@ -585,7 +587,6 @@ sealed class AIModel_Claude(
         val ALL_MODELS by lazy {
             listOf(
                 Opus_4_5,
-                Sonnet_4_5,
                 Haiku_4_5,
                 Opus_4_6,
                 Opus_4_7,

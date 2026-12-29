@@ -2,12 +2,22 @@ package link.socket.ampere.agents.domain.routing.capability
 
 /**
  * Orders models cheapest-first: by [routingCostPerWatt] ascending, then by
- * [ModelDescriptor.modelName] ascending as a stable, deterministic tie-break.
+ * [ModelDescriptor.rung] ascending with an unrated model after every rated one,
+ * then by [ModelDescriptor.modelName] ascending as a stable, deterministic
+ * tie-break.
+ *
+ * The rung comes before the name because every bundled model of a provider costs
+ * the same here, so the name alone would pick among them, and a new or retired
+ * model would move a floor's winner to any tier (AMPR-530). With it, a floor
+ * resolves to the least capable model that clears it among those that cost the
+ * same.
  * Shared by the relay and the dry-run cost report so both rank candidates
  * identically (AMPR-210).
  */
 val CheapestCapableFirst: Comparator<ModelDescriptor> =
-    compareBy({ it.routingCostPerWatt }, { it.modelName })
+    compareBy<ModelDescriptor> { it.routingCostPerWatt }
+        .thenBy(nullsLast()) { it.rung }
+        .thenBy { it.modelName }
 
 /**
  * The outcome of ranking a set of equally-eligible models by cost: the [chosen]
@@ -48,8 +58,8 @@ data class CostRanking(
  * confirmation it's really available — reporting a route that live routing
  * might never actually pick.
  *
- * Deterministic: equal cost-per-Watt is broken by `modelName`, so the same
- * inputs always yield the same winner.
+ * Deterministic: equal cost-per-Watt is broken by the lower rung and then by
+ * `modelName` ([CheapestCapableFirst]), so the same inputs always yield the same winner.
  */
 fun Iterable<ModelDescriptor>.cheapestCapable(req: CapabilityRequirement): CostRanking? {
     val ranked = filter { it.satisfies(req) && !it.availabilityGated }.sortedWith(CheapestCapableFirst)

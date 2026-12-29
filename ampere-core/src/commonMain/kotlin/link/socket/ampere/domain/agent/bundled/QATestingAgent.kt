@@ -71,8 +71,8 @@ data object QATestingAgent : AgentDefinition.Bundled(
     ),
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
-            AIModel_OpenAI.GPT_5_mini,
-            aiConfiguration(AIModel_Gemini.Flash_2_5),
+            AIModel_OpenAI.GPT_6_Luna,
+            aiConfiguration(AIModel_Gemini.Flash_Lite_3_5),
             aiConfiguration(AIModel_Claude.Sonnet_5),
         )
     },

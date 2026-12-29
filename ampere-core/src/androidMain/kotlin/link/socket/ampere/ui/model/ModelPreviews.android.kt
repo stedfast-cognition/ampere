@@ -48,7 +48,7 @@ private fun ModelFilteredModelsSectionPreview() {
         items = listOf(
             FilteredModelCell(
                 selectableModel = SelectableModel(
-                    model = AIModel_OpenAI.GPT_5,
+                    model = AIModel_OpenAI.GPT_6_Sol,
                     provider = AIProvider_OpenAI,
                     featureNotes = listOf(
                         "Feature Note 1" to Importance.CRITICAL,
@@ -72,7 +72,7 @@ private fun ModelFilteredModelsSectionPreview() {
 private fun ModelRecommendationScreenPreview() {
     ModelRecommendationSection(
         recommended = SelectableModel(
-            model = AIModel_OpenAI.GPT_5,
+            model = AIModel_OpenAI.GPT_6_Sol,
             provider = AIProvider_OpenAI,
             featureNotes = listOf(
                 "Feature Note 1" to Importance.CRITICAL,
@@ -82,7 +82,7 @@ private fun ModelRecommendationScreenPreview() {
         ),
         others = listOf(
             SelectableModel(
-                model = AIModel_Gemini.Pro_2_5,
+                model = AIModel_Gemini.Flash_3_8,
                 provider = AIProvider_Google,
                 featureNotes = listOf(
                     "Feature Note 1" to Importance.CRITICAL,

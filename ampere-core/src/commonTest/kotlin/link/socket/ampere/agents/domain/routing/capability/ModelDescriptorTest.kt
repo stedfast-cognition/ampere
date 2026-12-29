@@ -183,7 +183,7 @@ class ModelDescriptorTest {
         assertEquals(RelativeReasoning.LOW, flashLiteDescriptor.reasoning)
 
         // Gemini's 1M window projects through ModelLimits, not a provider default.
-        val proDescriptor = assertNotNull(registry.descriptorFor(AIModel_Gemini.Pro_2_5.name))
+        val proDescriptor = assertNotNull(registry.descriptorFor(AIModel_Gemini.Flash_3_8.name))
         assertEquals(1_000_000, proDescriptor.maxContextTokens)
 
         assertNull(registry.descriptorFor("nonexistent-model"))

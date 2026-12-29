@@ -2,6 +2,8 @@ package link.socket.ampere.config
 
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -39,6 +41,19 @@ class CurrentGenerationModelConfigTest {
         "gemini" to "flash-3.5-lite" to "gemini-3.5-flash-lite",
     )
 
+    /** Keys of models their makers have shut down (AMPR-488, AMPR-530). */
+    private val shutDownModelKeys = listOf(
+        "openai" to "o4-mini",
+        "openai" to "o3-mini",
+        "openai" to "o3",
+        "openai" to "gpt-5",
+        "openai" to "gpt-5-mini",
+        "openai" to "gpt-5-nano",
+        "anthropic" to "sonnet-4.5",
+        "gemini" to "pro-2.5",
+        "gemini" to "flash-2.5",
+    )
+
     @Test
     fun `current generation model keys pass validation`() {
         expectedModelNames.forEach { (providerAndKey, _) ->
@@ -62,22 +77,36 @@ class CurrentGenerationModelConfigTest {
     }
 
     @Test
-    fun `the shut-down o4-mini key is rejected`() {
-        val file = File.createTempFile("ampere-config", ".yaml")
-        try {
-            file.writeText(
-                """
-                ai:
-                  provider: openai
-                  model: o4-mini
-                team:
-                  - role: engineer
-                """.trimIndent(),
-            )
-            val errors = ConfigParser.validate(file)
-            assertTrue(errors.any { "o4-mini" in it }, "errors: $errors")
-        } finally {
-            file.delete()
+    fun `the keys of shut-down models are rejected`() {
+        shutDownModelKeys.forEach { (provider, key) ->
+            val file = File.createTempFile("ampere-config", ".yaml")
+            try {
+                file.writeText(
+                    """
+                    ai:
+                      provider: $provider
+                      model: $key
+                    team:
+                      - role: engineer
+                    """.trimIndent(),
+                )
+                val errors = ConfigParser.validate(file)
+                assertTrue(errors.any { "'$key'" in it }, "$provider/$key errors: $errors")
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    @Test
+    fun `a shut-down model key does not convert and the error lists the supported ones`() {
+        shutDownModelKeys.forEach { (provider, key) ->
+            val failure = assertFailsWith<IllegalArgumentException>("$provider/$key") {
+                ConfigConverter.toAIConfiguration(AIProviderConfig(provider = provider, model = key))
+            }
+            val supported = failure.message.orEmpty().substringAfter("Supported: ", missingDelimiterValue = "")
+            assertTrue(supported.isNotEmpty(), "$provider/$key: ${failure.message}")
+            assertFalse(key in supported.split(", "), "$provider/$key: ${failure.message}")
         }
     }
 

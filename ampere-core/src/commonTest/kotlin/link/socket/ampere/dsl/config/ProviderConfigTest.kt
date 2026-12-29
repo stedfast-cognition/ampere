@@ -34,13 +34,13 @@ class ProviderConfigTest {
     fun `OpenAIConfig apiKey creates runtime provider with injected token`() {
         val configuration = OpenAIConfig(
             apiKey = "openai-runtime-key",
-            model = AIModel_OpenAI.GPT_5,
+            model = AIModel_OpenAI.GPT_6_Sol,
         ).toAIConfiguration()
 
         assertEquals("openai-runtime-key", configuration.provider.apiToken)
         assertEquals(AIProvider_OpenAI.id, configuration.provider.id)
         assertEquals(AIProvider_OpenAI.name, configuration.provider.name)
-        assertSame(AIModel_OpenAI.GPT_5, configuration.model)
+        assertSame(AIModel_OpenAI.GPT_6_Sol, configuration.model)
         assertNotSame(AIProvider_OpenAI, configuration.provider)
     }
 
@@ -48,13 +48,13 @@ class ProviderConfigTest {
     fun `GeminiConfig apiKey creates runtime provider with injected token`() {
         val configuration = GeminiConfig(
             apiKey = "google-runtime-key",
-            model = AIModel_Gemini.Pro_2_5,
+            model = AIModel_Gemini.Flash_3_8,
         ).toAIConfiguration()
 
         assertEquals("google-runtime-key", configuration.provider.apiToken)
         assertEquals(AIProvider_Google.id, configuration.provider.id)
         assertEquals(AIProvider_Google.name, configuration.provider.name)
-        assertSame(AIModel_Gemini.Pro_2_5, configuration.model)
+        assertSame(AIModel_Gemini.Flash_3_8, configuration.model)
         assertNotSame(AIProvider_Google, configuration.provider)
     }
 
@@ -122,7 +122,7 @@ class ProviderConfigTest {
     @Test
     fun `maker configs keep sending the model's own name`() {
         assertEquals("claude-opus-5", AnthropicConfig(model = AIModel_Claude.Opus_5).toAIConfiguration().wireModelId)
-        assertEquals("gpt-5", OpenAIConfig(model = AIModel_OpenAI.GPT_5).toAIConfiguration().wireModelId)
-        assertEquals("gemini-2.5-pro", GeminiConfig(model = AIModel_Gemini.Pro_2_5).toAIConfiguration().wireModelId)
+        assertEquals("gpt-6-sol", OpenAIConfig(model = AIModel_OpenAI.GPT_6_Sol).toAIConfiguration().wireModelId)
+        assertEquals("gemini-3.8-flash", GeminiConfig(model = AIModel_Gemini.Flash_3_8).toAIConfiguration().wireModelId)
     }
 }

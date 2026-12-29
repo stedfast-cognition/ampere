@@ -71,6 +71,17 @@ class CurrentGenerationModelCatalogTest {
             "gpt-5.1-codex-max",
             // Shut down 2026-10-23.
             "o4-mini",
+            "o3-mini",
+            // Shut down 2026-11-30.
+            "claude-sonnet-4-5-20250929",
+            // Shut down 2026-12-01.
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            // Shut down 2026-12-11.
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "o3",
         )
         assertEquals(emptySet(), allModels.map { it.name }.toSet() intersect retired)
     }
@@ -91,10 +102,6 @@ class CurrentGenerationModelCatalogTest {
             AIModel_Claude.Fable_5_1,
             AIModel_OpenAI.GPT_5_5,
             AIModel_OpenAI.GPT_5_6_Sol,
-            // Documented as rejecting temperature outright.
-            AIModel_OpenAI.GPT_5,
-            AIModel_OpenAI.GPT_5_mini,
-            AIModel_OpenAI.GPT_5_nano,
             AIModel_Claude.Opus_5_5,
             AIModel_Claude.Sonnet_5_5,
             AIModel_Claude.Haiku_5_5,
@@ -113,10 +120,7 @@ class CurrentGenerationModelCatalogTest {
         val accepting = listOf(
             AIModel_Claude.Opus_4_6,
             AIModel_Claude.Sonnet_4_6,
-            AIModel_Claude.Sonnet_4_5,
             AIModel_Claude.Haiku_4_5,
-            AIModel_Gemini.Pro_2_5,
-            AIModel_Gemini.Flash_2_5,
             AIModel_Gemini.Flash_Lite_2_5,
             // Default reasoning effort is `none`, where OpenAI accepts sampling.
             AIModel_OpenAI.GPT_5_4,

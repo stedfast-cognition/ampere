@@ -21,7 +21,7 @@
                 "phase": null,
                 "decision": {
                     "providerName": "Google",
-                    "modelName": "gemini-2.5-pro",
+                    "modelName": "gemini-3.8-flash",
                     "matchedRule": "capability:google",
                     "isFallback": false
                 },
@@ -46,13 +46,13 @@
                 "phase": null,
                 "decision": {
                     "providerName": "Google",
-                    "modelName": "gemini-2.5-pro",
+                    "modelName": "gemini-3.8-flash",
                     "matchedRule": "capability:google",
                     "isFallback": false
                 },
-                "tier": "HIGH",
+                "tier": "NORMAL",
                 "estimatedWattCost": 0.007,
-                "candidateCount": 23,
+                "candidateCount": 20,
                 "runnerUpProvider": "Google",
                 "runnerUpWattCost": 0.007,
                 "savingsVsRunnerUp": 0.0,
@@ -62,5 +62,5 @@
         }
     ],
     "droppedEventCount": 0,
-    "producerVersion": "0.23.0"
+    "producerVersion": "0.28.0"
 }

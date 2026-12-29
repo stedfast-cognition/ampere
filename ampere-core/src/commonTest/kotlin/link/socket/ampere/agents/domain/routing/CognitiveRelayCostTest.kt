@@ -13,10 +13,13 @@ import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.RoutingEvent
 import link.socket.ampere.agents.domain.routing.capability.CapabilityRequirement
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
+import link.socket.ampere.agents.domain.routing.capability.CheapestCapableFirst
 import link.socket.ampere.agents.domain.routing.capability.CostPolicy
 import link.socket.ampere.agents.domain.routing.capability.InMemoryModelDescriptorRegistry
 import link.socket.ampere.agents.domain.routing.capability.ModelDescriptor
 import link.socket.ampere.agents.domain.routing.capability.ProviderCapability
+import link.socket.ampere.agents.domain.routing.capability.cheapestCapable
 import link.socket.ampere.agents.events.api.EventHandler
 import link.socket.ampere.agents.events.bus.EventSerialBus
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
@@ -37,7 +40,7 @@ class CognitiveRelayCostTest {
     )
     private val googleConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
     private val openaiConfig = AIConfiguration_Default(
         provider = AIProvider_OpenAI,
@@ -72,19 +75,19 @@ class CognitiveRelayCostTest {
             fallbackConfiguration = anthropicConfig,
         ) as RoutingResolution.Success
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
         assertEquals("capability:${AIProvider_Google.id}", result.reason)
     }
 
     @Test
     fun `tie-break is stable by modelName regardless of rule order`() = runTest {
-        // Both models priced identically; Sonnet 4 must win on model name
-        // ("claude-sonnet-5" < "gemini-2.5-flash") even though the Google rule
-        // is listed first.
+        // Both models priced identically and neither rated; Sonnet 5 must win on
+        // model name ("claude-sonnet-5" < "gemini-3.6-flash") even though the
+        // Google rule is listed first.
         val registry = InMemoryModelDescriptorRegistry(
             seed = listOf(
                 tiedDescriptor(AIModel_Claude.Sonnet_5.name, AIProvider_Anthropic.id),
-                tiedDescriptor(AIModel_Gemini.Flash_2_5.name, AIProvider_Google.id),
+                tiedDescriptor(AIModel_Gemini.Flash_3_6.name, AIProvider_Google.id),
             ),
         )
         val relay = CognitiveRelayImpl(
@@ -107,12 +110,72 @@ class CognitiveRelayCostTest {
     }
 
     @Test
+    fun `at the same cost the lower rung wins before the model name`() = runTest {
+        // Sonnet 5 sorts first by name and is listed first, but clears the floor
+        // at FOUR where the Google model clears it at TWO.
+        val registry = InMemoryModelDescriptorRegistry(
+            seed = listOf(
+                tiedDescriptor(AIModel_Claude.Sonnet_5.name, AIProvider_Anthropic.id, CapabilityRung.FOUR),
+                tiedDescriptor(AIModel_Gemini.Flash_3_6.name, AIProvider_Google.id, CapabilityRung.TWO),
+            ),
+        )
+        val relay = CognitiveRelayImpl(
+            initialConfig = RelayConfig(
+                rules = listOf(
+                    RoutingRule.ByCapability(anthropicConfig),
+                    RoutingRule.ByCapability(googleConfig),
+                ),
+            ),
+            registry = registry,
+        )
+
+        val result = relay.resolve(
+            context = RoutingContext(requirements = worldKnowledge.copy(minRung = CapabilityRung.TWO)),
+            fallbackConfiguration = openaiConfig,
+        )
+
+        assertEquals(AIModel_Gemini.Flash_3_6, result.model)
+    }
+
+    @Test
+    fun `at the same cost an unrated model comes after every rated one`() {
+        val unrated = tiedDescriptor("a-unrated", AIProvider_Google.id)
+        val four = tiedDescriptor("b-four", AIProvider_Google.id, CapabilityRung.FOUR)
+        val one = tiedDescriptor("c-one", AIProvider_Google.id, CapabilityRung.ONE)
+        val cheaper = capableDescriptor("d-cheaper", AIProvider_Google.id, costPerWatt = 0.001)
+
+        assertEquals(
+            listOf(cheaper, one, four, unrated),
+            listOf(unrated, four, one, cheaper).sortedWith(CheapestCapableFirst),
+        )
+    }
+
+    @Test
+    fun `each floor resolves to a bundled model its maker still serves`() {
+        val bundled = InMemoryModelDescriptorRegistry.defaultModelDescriptors()
+        val winners = listOf(CapabilityRung.ONE, CapabilityRung.TWO, CapabilityRung.THREE, CapabilityRung.FOUR)
+            .associateWith { floor ->
+                bundled.cheapestCapable(worldKnowledge.copy(minRung = floor))?.chosen?.modelName
+            }
+
+        assertEquals(
+            mapOf<CapabilityRung, String?>(
+                CapabilityRung.ONE to "gemini-2.5-flash-lite",
+                CapabilityRung.TWO to "gemini-3.6-flash",
+                CapabilityRung.THREE to "gemini-3.8-flash",
+                CapabilityRung.FOUR to "gemini-3.1-pro-preview",
+            ),
+            winners,
+        )
+    }
+
+    @Test
     fun `local Free provider always wins on price the 0W unification`() = runTest {
         // Anthropic stands in for a local 0W provider; Google is metered.
         val registry = InMemoryModelDescriptorRegistry(
             seed = listOf(
                 capableDescriptor(AIModel_Claude.Sonnet_5.name, AIProvider_Anthropic.id, cost = CostPolicy.Free),
-                capableDescriptor(AIModel_Gemini.Flash_2_5.name, AIProvider_Google.id, costPerWatt = 0.001),
+                capableDescriptor(AIModel_Gemini.Flash_3_6.name, AIProvider_Google.id, costPerWatt = 0.001),
             ),
         )
         val relay = CognitiveRelayImpl(
@@ -139,7 +202,7 @@ class CognitiveRelayCostTest {
         val registry = InMemoryModelDescriptorRegistry(
             seed = listOf(
                 textOnlyDescriptor(AIModel_Claude.Sonnet_5.name, AIProvider_Anthropic.id),
-                capableDescriptor(AIModel_Gemini.Flash_2_5.name, AIProvider_Google.id, costPerWatt = 0.014),
+                capableDescriptor(AIModel_Gemini.Flash_3_6.name, AIProvider_Google.id, costPerWatt = 0.014),
             ),
         )
         val relay = CognitiveRelayImpl(
@@ -157,7 +220,7 @@ class CognitiveRelayCostTest {
             fallbackConfiguration = openaiConfig,
         ) as RoutingResolution.Success
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
         assertEquals("capability:${AIProvider_Google.id}", result.reason)
     }
 
@@ -211,7 +274,7 @@ class CognitiveRelayCostTest {
         assertEquals("OpenAI", event.runnerUpProvider)
         assertEquals(0.014, event.runnerUpWattCost!!, absoluteTolerance = 1e-9)
         assertEquals(0.007, event.savingsVsRunnerUp!!, absoluteTolerance = 1e-9)
-        // tier is now the chosen *model's* reasoning (Gemini 2.5 Flash = NORMAL),
+        // tier is now the chosen *model's* reasoning (Gemini 3.6 Flash = NORMAL),
         // not the provider-level HIGH the old provider-keyed descriptor reported.
         assertEquals(RelativeReasoning.NORMAL, event.tier)
     }
@@ -221,7 +284,7 @@ class CognitiveRelayCostTest {
         val registry = InMemoryModelDescriptorRegistry(
             seed = listOf(
                 textOnlyDescriptor(AIModel_Claude.Sonnet_5.name, AIProvider_Anthropic.id),
-                capableDescriptor(AIModel_Gemini.Flash_2_5.name, AIProvider_Google.id, costPerWatt = 0.014),
+                capableDescriptor(AIModel_Gemini.Flash_3_6.name, AIProvider_Google.id, costPerWatt = 0.014),
             ),
         )
         val scope = CoroutineScope(Dispatchers.Default)
@@ -260,6 +323,7 @@ class CognitiveRelayCostTest {
         providerId: String,
         cost: CostPolicy = CostPolicy.Metered,
         costPerWatt: Double = 0.014,
+        rung: CapabilityRung? = null,
     ) = ModelDescriptor(
         modelName = modelName,
         providerId = providerId,
@@ -273,10 +337,11 @@ class CognitiveRelayCostTest {
         supportedInputs = SupportedInputs.TEXT_AND_IMAGE,
         cost = cost,
         costPerWatt = costPerWatt,
+        rung = rung,
     )
 
-    private fun tiedDescriptor(modelName: String, providerId: String) =
-        capableDescriptor(modelName, providerId, costPerWatt = 0.01)
+    private fun tiedDescriptor(modelName: String, providerId: String, rung: CapabilityRung? = null) =
+        capableDescriptor(modelName, providerId, costPerWatt = 0.01, rung = rung)
 
     private fun textOnlyDescriptor(modelName: String, providerId: String) = ModelDescriptor(
         modelName = modelName,

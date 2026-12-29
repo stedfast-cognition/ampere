@@ -60,9 +60,9 @@ data object DocumentationAgent : AgentDefinition.Bundled(
     ),
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
-            AIModel_Gemini.Flash_2_5,
+            AIModel_Gemini.Flash_Lite_3_5,
             aiConfiguration(AIModel_Claude.Sonnet_5),
-            aiConfiguration(AIModel_OpenAI.GPT_4_1),
+            aiConfiguration(AIModel_OpenAI.GPT_5_6_Terra),
         )
     },
 ) {

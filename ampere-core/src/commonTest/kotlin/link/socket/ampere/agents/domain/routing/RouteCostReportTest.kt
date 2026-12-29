@@ -61,7 +61,7 @@ class RouteCostReportTest {
                     cost = CostPolicy.Free,
                 ),
                 ModelDescriptor(
-                    modelName = AIModel_Gemini.Flash_2_5.name,
+                    modelName = AIModel_Gemini.Flash_3_6.name,
                     providerId = AIProvider_Google.id,
                     capabilities = setOf(ProviderCapability.WORLD_KNOWLEDGE),
                     reasoning = RelativeReasoning.HIGH,
@@ -104,7 +104,7 @@ class RouteCostReportTest {
         val registry = InMemoryModelDescriptorRegistry(
             seed = listOf(
                 ModelDescriptor(
-                    modelName = AIModel_Gemini.Flash_2_5.name,
+                    modelName = AIModel_Gemini.Flash_3_6.name,
                     providerId = AIProvider_Google.id,
                     capabilities = emptySet(),
                     reasoning = RelativeReasoning.LOW,

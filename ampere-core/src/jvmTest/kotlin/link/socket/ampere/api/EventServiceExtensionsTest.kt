@@ -85,7 +85,7 @@ class EventServiceExtensionsTest {
                         CognitivePhase.PLAN,
                         AIConfiguration_Default(
                             provider = AIProvider_Google,
-                            model = AIModel_Gemini.Flash_2_5,
+                            model = AIModel_Gemini.Flash_3_6,
                         ),
                     ),
                 ),
