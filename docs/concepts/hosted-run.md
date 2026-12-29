@@ -8,7 +8,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/service/AgentService.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/internal/DefaultAgentService.kt
 related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions]
-last_verified: 2026-12-22
+last_verified: 2026-12-29
 ---
 
 # Hosted Run
@@ -98,7 +98,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
    for a `Succeeded` run only — `KnowledgeExtractor.extractDefault` per seat that
    executed a step. `LearnPolicy.ModelBacked` adds `OutcomeEvaluator` for the host seat,
    is opt-in because it bills, and is Knowledge too, so it also runs only for
-   `Succeeded` (invariant 17). Under `LearnCadence.EveryCycle`, or `WhenLesson(keepAbove)`
+   `Succeeded` (invariant 17); when its call fails, a timeout included, it stores nothing
+   and the run ends as it would have (AMPR-560). Under `LearnCadence.EveryCycle`, or `WhenLesson(keepAbove)`
    when the cycle's `lesson_worth_keeping` judgment is `MEASURED` with `p(true) ≥ keepAbove`,
    a cycle whose plan walk settled to an `Outcome.Success` also learns, after `assess` and
    before the loop decides: one LEARN bracket on the host seat, and per seat that ran a step

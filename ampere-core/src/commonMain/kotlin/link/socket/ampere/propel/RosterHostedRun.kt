@@ -1931,7 +1931,8 @@ internal class RosterHostedRun(
      * through the seat's door under the run. Then the run's task ends.
      *
      * No model call in any of that. [LearnPolicy.ModelBacked] adds one — the host
-     * seat's `OutcomeEvaluator` — and is opt-in because it bills.
+     * seat's `OutcomeEvaluator` — and is opt-in because it bills. A call that fails stores
+     * nothing and does not change how the run ends (AMPR-560).
      *
      * The outcome is recorded for every run that is not held; Knowledge — the extracted
      * learnings and the model-backed evaluation alike — only for a [RunStatus.Succeeded]
@@ -1995,11 +1996,18 @@ internal class RosterHostedRun(
             }
 
             if (policy.learn == LearnPolicy.ModelBacked) {
-                host.agent.reasoningUnit.evaluateOutcomes(
-                    outcomes = listOf(outcome),
-                    memoryService = host.memory,
-                    runId = runId,
-                )
+                try {
+                    host.agent.reasoningUnit.evaluateOutcomes(
+                        outcomes = listOf(outcome),
+                        memoryService = host.memory,
+                        runId = runId,
+                    )
+                } catch (e: CancellationException) {
+                    // [close] runs this under `NonCancellable`, so this is not the caller's
+                    // cancellation but the transport's own, such as its `withTimeout`. It is a
+                    // lesson not learned, and the run's task still has to end (AMPR-560).
+                    logWith("RosterHostedRun").w(e) { "Run $runId stored no evaluated lesson: the call was cut off" }
+                }
             }
         }
 
