@@ -41,6 +41,8 @@ import link.socket.ampere.db.events.EventStore
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
 import link.socket.ampere.domain.ai.model.AIModel_Claude
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.UpstreamRefusedException
 import link.socket.ampere.memory.MemoryStore
 import link.socket.ampere.memory.memoryStoreOf
 import link.socket.ampere.roster.PromptRef
@@ -371,6 +373,52 @@ class HostedRunTest {
             knowledgeRows(run.runId).isNotEmpty(),
             "and it still closes the loop — Knowledge without a model call is the point",
         )
+    }
+
+    /** AMPR-560: a refused learning call used to store a fixed sentence as the host's lesson. */
+    @Test
+    fun `a model-backed LEARN whose call is refused stores no evaluated lesson`() = runBlocking<Unit> {
+        assertFailedLearningStoresNothing {
+            throw UpstreamRefusedException(
+                UpstreamRefusal(retryCanHelp = false, code = "insufficient_credit", status = 402),
+                "no credit",
+            )
+        }
+    }
+
+    /** `close` is not cancellable, so a cancellation out of the learning call is the transport's own. */
+    @Test
+    fun `a model-backed LEARN whose call times out stores no lesson and still ends the run`() = runBlocking<Unit> {
+        assertFailedLearningStoresNothing { throw CancellationException("the transport gave up") }
+    }
+
+    private suspend fun assertFailedLearningStoresNothing(learnCall: () -> String) {
+        var learning = false
+        var learnCalls = 0
+        val host = seat(HOST_ID, HOST_ROLE) {
+            if (learning) {
+                learnCalls++
+                learnCall()
+            } else {
+                planJson(planStep("Search once", DOER_TOOL.seatId(), DOER_ROLE.value))
+            }
+        }
+        val doer = seat(DOER_ID, DOER_ROLE) { TOOL_RESULT }
+
+        val run = openRun(host, doer, policy = RunPolicy(learn = LearnPolicy.ModelBacked))
+        assertEquals(RunStatus.Succeeded, run.execute().status)
+        learning = true
+        run.close()
+
+        assertEquals(1, learnCalls, "the learning call was made")
+        val events = door.database.eventStoreQueries.getEventsByRunId(run.runId).executeAsList().map(::decode)
+        assertEquals(
+            listOf(DOER_ID),
+            events.filterIsInstance<MemoryEvent.KnowledgeStored>().map { it.eventSource.getIdentifier() },
+            "only the lesson extracted for the seat that ran the step is stored",
+        )
+        assertEquals(1, knowledgeRows(run.runId).size)
+        assertEquals(1, events.filterIsInstance<TaskEvent.TaskCompleted>().size, "and the run's task still ends")
     }
 
     /**

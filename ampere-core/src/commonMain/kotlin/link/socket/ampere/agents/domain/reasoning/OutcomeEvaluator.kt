@@ -1,5 +1,7 @@
 package link.socket.ampere.agents.domain.reasoning
 
+import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -9,6 +11,9 @@ import link.socket.ampere.agents.domain.knowledge.Knowledge
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.routing.RoutingContext
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.upstreamRefusal
+import link.socket.ampere.util.logWith
 
 /**
  * Evaluates execution outcomes and generates learnings.
@@ -41,9 +46,14 @@ import link.socket.ampere.agents.domain.routing.RoutingContext
 class OutcomeEvaluator(
     private val llmService: AgentLLMService,
 ) {
+    private val logger: Logger = logWith("OutcomeEvaluator")
 
     /**
      * Evaluates outcomes and generates learnings.
+     *
+     * When the model call fails, or its answer cannot be read, nothing was learned: the result
+     * has no knowledge and says why in [EvaluationResult.failure] (AMPR-560). Cancellation is
+     * not a failed evaluation, and is rethrown.
      *
      * @param outcomes List of outcomes from recent executions
      * @param agentRole Description of the agent's role
@@ -101,8 +111,17 @@ class OutcomeEvaluator(
             val summaryIdea = createSummaryIdea(knowledge, outcomes)
 
             EvaluationResult(knowledge, summaryIdea)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            createFallbackResult(outcomes, agentRole, "Evaluation failed: ${e.message}")
+            logger.w(e) { "[LEARN] The evaluation failed; no knowledge comes from it" }
+            createFailedResult(
+                outcomes = outcomes,
+                failure = EvaluationFailure(
+                    reason = "Evaluation failed: ${e.message}",
+                    refusal = e.upstreamRefusal(),
+                ),
+            )
         }
     }
 
@@ -354,12 +373,12 @@ class OutcomeEvaluator(
     }
 
     /**
-     * Creates a fallback result when evaluation fails.
+     * The result of an evaluation that failed: the outcomes' statistics as the summary idea, and
+     * no knowledge, because a count of outcomes is not something learned from them.
      */
-    private fun createFallbackResult(
+    private fun createFailedResult(
         outcomes: List<Outcome>,
-        agentRole: String,
-        reason: String,
+        failure: EvaluationFailure,
     ): EvaluationResult {
         val successCount = outcomes.count { it is Outcome.Success }
         val failureCount = outcomes.count { it is Outcome.Failure }
@@ -370,7 +389,7 @@ class OutcomeEvaluator(
         }
 
         val description = buildString {
-            appendLine("Basic outcome statistics (advanced analysis unavailable - $reason):")
+            appendLine("Basic outcome statistics (advanced analysis unavailable - ${failure.reason}):")
             appendLine()
             appendLine("Total Outcomes: ${outcomes.size}")
             appendLine("Successful: $successCount")
@@ -386,27 +405,13 @@ class OutcomeEvaluator(
             }
         }
 
-        val now = Clock.System.now()
-        val outcomeId = outcomes.firstOrNull { it.id.isNotBlank() }?.id
-            ?: "fallback-${outcomes.hashCode()}"
-
-        val fallbackKnowledge = Knowledge.FromOutcome(
-            outcomeId = outcomeId,
-            approach = "Completed ${outcomes.size} executions with $successRate% success rate",
-            learnings = if (failureCount > successCount) {
-                "High failure rate indicates need for simpler tasks or better dependency validation"
-            } else {
-                "Continue with current approach"
-            },
-            timestamp = now,
-        )
-
         return EvaluationResult(
-            knowledge = listOf(fallbackKnowledge),
+            knowledge = emptyList(),
             summaryIdea = Idea(
                 name = "Outcome evaluation (basic statistics)",
                 description = description,
             ),
+            failure = failure,
         )
     }
 
@@ -423,8 +428,22 @@ class OutcomeEvaluator(
  *
  * @property knowledge List of knowledge entries to store in memory
  * @property summaryIdea Idea summarizing the learnings for next perception
+ * @property failure Why the evaluation could not be made, or null when it was. An empty
+ *   [knowledge] with no failure is an evaluation that found nothing to learn (AMPR-560).
  */
 data class EvaluationResult(
     val knowledge: List<Knowledge.FromOutcome>,
     val summaryIdea: Idea,
+    val failure: EvaluationFailure? = null,
+)
+
+/**
+ * Why an outcome evaluation produced nothing (AMPR-560).
+ *
+ * @property reason What went wrong, in words for a log or a diagnostic
+ * @property refusal The transport's refusal, when that is what failed the model call
+ */
+data class EvaluationFailure(
+    val reason: String,
+    val refusal: UpstreamRefusal? = null,
 )
