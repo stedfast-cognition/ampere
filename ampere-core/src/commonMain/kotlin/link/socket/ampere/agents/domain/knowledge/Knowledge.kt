@@ -41,6 +41,11 @@ sealed class Knowledge {
         override val confidence: Confidence? = null,
     ) : Knowledge()
 
+    /**
+     * @property notes What was said *about* the lesson (AMPR-531). Set, [learnings] is the lesson
+     *   itself, a sentence a person can read alone. Null, [learnings] is whatever its writer put
+     *   there: every row older than the field, and every writer that keeps no notes.
+     */
     @Serializable
     data class FromOutcome(
         val outcomeId: OutcomeId,
@@ -48,6 +53,7 @@ sealed class Knowledge {
         override val learnings: String,
         override val timestamp: Instant,
         override val confidence: Confidence? = null,
+        val notes: LessonNotes? = null,
     ) : Knowledge()
 
     @Serializable
@@ -77,3 +83,33 @@ sealed class Knowledge {
         override val confidence: Confidence? = null,
     ) : Knowledge()
 }
+
+/**
+ * The notes behind a lesson, kept out of the sentence it teaches (AMPR-531).
+ *
+ * Until then they were written into `learnings` as labelled prose ("Reasoning: …"), and the
+ * sentence sat in `approach`, so a surface listing what was learned showed the notes.
+ *
+ * @property evidenceCount How many executions support the lesson. The one note every lesson has,
+ *   which is what lets a stored row say it has notes at all.
+ * @property reasoning Why the pattern emerged and why it matters, or null when nothing said.
+ * @property advice What to do differently because of it, or null when nothing said.
+ */
+@Serializable
+data class LessonNotes(
+    val evidenceCount: Int,
+    val reasoning: String? = null,
+    val advice: String? = null,
+)
+
+/**
+ * [Knowledge.learnings] with the lesson's advice after it, for a model's prompt (AMPR-531).
+ *
+ * The advice is the half of a lesson an agent acts on, and it reached prompts while it was still
+ * part of `learnings`. A surface for a person reads `learnings` alone.
+ */
+internal val Knowledge.learningsWithAdvice: String
+    get() {
+        val advice = (this as? Knowledge.FromOutcome)?.notes?.advice ?: return learnings
+        return "$learnings\nAdvice: $advice"
+    }

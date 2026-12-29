@@ -31,7 +31,13 @@ CREATE TABLE IF NOT EXISTS KnowledgeStore (
     holder TEXT NOT NULL DEFAULT 'system',  -- the Subject holding this; rows older than 10.sqm are `system`'s
     confidence REAL,                        -- already mapped (F10); NULL when nothing reported one
     sensitivity TEXT NOT NULL DEFAULT 'PUBLIC',  -- PUBLIC | PRIVATE | PROTECTED (`field.Sensitivity`; no CHECK, see 10.sqm)
-    created_by_event TEXT                   -- the KnowledgeStored event that recorded this row (F11)
+    created_by_event TEXT,                  -- the KnowledgeStored event that recorded this row (F11)
+
+    -- A lesson's notes (AMPR-531), added by 17.sqm and so last. When lesson_evidence_count is
+    -- set, `learnings` is the lesson itself; NULL on every older row, whose text is unchanged.
+    lesson_reasoning TEXT,
+    lesson_advice TEXT,
+    lesson_evidence_count INTEGER
 );
 
 -- Indexes for common query patterns
@@ -73,8 +79,9 @@ INSERT INTO KnowledgeStore (
     id, knowledge_type, approach, learnings, timestamp, run_id,
     idea_id, outcome_id, perception_id, plan_id, task_id,
     task_type, complexity_level,
-    holder, confidence, sensitivity, created_by_event
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    holder, confidence, sensitivity, created_by_event,
+    lesson_reasoning, lesson_advice, lesson_evidence_count
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- Insert tag association
 insertKnowledgeTag:

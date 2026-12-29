@@ -113,6 +113,10 @@ sealed interface ExecutionOutcome : Outcome {
      * [Failure.refusal] is the transport's refusal when a refused model call is why nothing was
      * done (AMPR-520): the tool engine sets it when a call's arguments could not be generated,
      * and a plan's fold carries its steps'. Never written when null.
+     *
+     * Both also carry a `lesson` when they are a plan's fold (AMPR-531): which steps worked and
+     * which failed, as a sentence. The message is a tally, which teaches nothing, so this is what
+     * LEARN stores in its place. Null for every other outcome, and never written then.
      */
     @Serializable
     sealed interface NoChanges : ExecutionOutcome {
@@ -127,6 +131,8 @@ sealed interface ExecutionOutcome : Outcome {
             val message: String,
             @EncodeDefault(EncodeDefault.Mode.NEVER)
             val origin: ContentOrigin = ContentOrigin.External,
+            @EncodeDefault(EncodeDefault.Mode.NEVER)
+            val lesson: String? = null,
         ) : NoChanges, ExecutionOutcome.Success {
 
             override val id: OutcomeId =
@@ -145,6 +151,8 @@ sealed interface ExecutionOutcome : Outcome {
             val origin: ContentOrigin = ContentOrigin.External,
             @EncodeDefault(EncodeDefault.Mode.NEVER)
             val refusal: UpstreamRefusal? = null,
+            @EncodeDefault(EncodeDefault.Mode.NEVER)
+            val lesson: String? = null,
         ) : NoChanges, ExecutionOutcome.Failure {
 
             override val id: OutcomeId =

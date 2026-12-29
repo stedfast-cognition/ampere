@@ -4,6 +4,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
+import link.socket.ampere.agents.domain.knowledge.learningsWithAdvice
 import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.routing.RoutingContext
 import link.socket.ampere.agents.domain.state.AgentState
@@ -286,7 +287,7 @@ fun defaultPerceptionContext(state: AgentState): String = buildString {
         appendLine("Recent Learnings:")
         learnings.forEach { knowledge ->
             appendLine("  - Approach: ${knowledge.approach}")
-            appendLine("    Learnings: ${knowledge.learnings}")
+            appendLine("    Learnings: ${knowledge.learningsWithAdvice}")
         }
     }
 

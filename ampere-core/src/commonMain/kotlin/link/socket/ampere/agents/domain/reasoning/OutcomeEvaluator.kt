@@ -3,11 +3,14 @@ package link.socket.ampere.agents.domain.reasoning
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.knowledge.Knowledge
+import link.socket.ampere.agents.domain.knowledge.LessonNotes
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.routing.RoutingContext
@@ -266,12 +269,19 @@ class OutcomeEvaluator(
         appendLine("\"Task execution sometimes fails\" is an observation.")
         appendLine("\"Tasks fail when dependencies are unmet; verify dependencies first\" is actionable.")
         appendLine()
+        appendLine("Who each insight is for:")
+        appendLine("- \"pattern\" is shown to the person this agent works for, in a list of what it has learned.")
+        appendLine("  Write it as one plain sentence that makes sense to someone who did not see this run.")
+        appendLine("  Leave out ids, tool names, step counts and durations, and say what to do or expect next time.")
+        appendLine("- The other fields are notes kept beside it, for the agent.")
+        appendLine()
         appendLine("Format your response as a JSON array:")
         appendLine(
             """
 [
   {
-    "pattern": "what pattern you identified",
+    "approach": "what was tried, in a few words",
+    "pattern": "what was learned, as one plain sentence",
     "reasoning": "why this pattern emerged and why it matters",
     "actionableAdvice": "what to do differently based on this",
     "confidence": "high|medium|low",
@@ -303,35 +313,37 @@ class OutcomeEvaluator(
         return learningsArray.mapNotNull { element ->
             try {
                 val obj = element.jsonObject
-                val pattern = obj["pattern"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val reasoning = obj["reasoning"]?.jsonPrimitive?.content ?: ""
-                val actionableAdvice = obj["actionableAdvice"]?.jsonPrimitive?.content ?: ""
+                val pattern = obj.text("pattern") ?: return@mapNotNull null
                 val confidence = Confidence.parseOrDefault(obj["confidence"]?.jsonPrimitive?.content)
                 val evidenceCount = obj["evidenceCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 1
 
                 val outcomeId = outcomes.firstOrNull { it.id.isNotBlank() }?.id
                     ?: "composite-${outcomes.hashCode()}"
 
-                // The confidence rides on the Knowledge, not in its prose (F10, C15): the store
-                // writes it to its `confidence` column as the F10 mapping of this level.
+                // The learnings are the sentence and nothing else (AMPR-531). What was said about
+                // it rides beside it: the notes in fields of their own, and the confidence as the
+                // store's `confidence` column (F10, C15).
                 Knowledge.FromOutcome(
                     outcomeId = outcomeId,
-                    approach = pattern,
-                    learnings = buildString {
-                        appendLine("Reasoning: $reasoning")
-                        appendLine()
-                        appendLine("Actionable Advice: $actionableAdvice")
-                        appendLine()
-                        appendLine("Evidence Count: $evidenceCount")
-                    },
+                    approach = obj.text("approach") ?: "Review of ${outcomes.size} execution(s)",
+                    learnings = pattern,
                     timestamp = now,
                     confidence = confidence,
+                    notes = LessonNotes(
+                        evidenceCount = evidenceCount,
+                        reasoning = obj.text("reasoning"),
+                        advice = obj.text("actionableAdvice"),
+                    ),
                 )
             } catch (e: Exception) {
                 null // Skip malformed entries
             }
         }
     }
+
+    /** The string at [key], trimmed; null when it is absent, JSON null or blank. */
+    private fun JsonObject.text(key: String): String? =
+        this[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
      * Creates a summary Idea from the extracted knowledge.
@@ -354,13 +366,9 @@ class OutcomeEvaluator(
                 appendLine("No specific learnings extracted - outcomes may be too similar or data insufficient.")
             } else {
                 knowledge.forEachIndexed { index, k ->
-                    appendLine("${index + 1}. ${k.approach}")
-                    appendLine()
-                    k.learnings.lines().forEach { line ->
-                        if (line.isNotBlank()) {
-                            appendLine("   $line")
-                        }
-                    }
+                    appendLine("${index + 1}. ${k.learnings}")
+                    k.notes?.reasoning?.let { appendLine("   Reasoning: $it") }
+                    k.notes?.advice?.let { appendLine("   Advice: $it") }
                     appendLine()
                 }
             }

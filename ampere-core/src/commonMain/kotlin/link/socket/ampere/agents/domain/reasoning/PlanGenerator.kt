@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.expectation.Expectations
+import link.socket.ampere.agents.domain.knowledge.learningsWithAdvice
 import link.socket.ampere.agents.domain.memory.KnowledgeWithScore
 import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.domain.routing.RoutingContext
@@ -244,7 +245,7 @@ class PlanGenerator(
                 recalledBlock(
                     knowledge.take(5).map { scored ->
                         "Approach: ${scored.knowledge.approach}\n" +
-                            "Learnings: ${scored.knowledge.learnings.take(200)}...\n" +
+                            "Learnings: ${scored.knowledge.learningsWithAdvice.take(200)}...\n" +
                             "Relevance: ${(scored.relevanceScore * 100).toInt()}%"
                     },
                 ),

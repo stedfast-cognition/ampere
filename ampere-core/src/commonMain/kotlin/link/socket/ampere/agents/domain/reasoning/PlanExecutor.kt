@@ -248,6 +248,7 @@ class PlanExecutor(
         val endTime = Clock.System.now()
         val folded = earlierStepOutcomes + stepOutcomes
         val summary = buildSummary(folded, context)
+        val lesson = lessonOf(plan, folded)
         val hasFailures = folded.any { it is StepOutcome.Failure }
         val heldStep = folded.firstNotNullOfOrNull { it as? StepOutcome.Held }
         // AMPR-453: the fold's text quotes its steps — the summary lists their errors and
@@ -280,6 +281,7 @@ class PlanExecutor(
                 message = summary,
                 origin = origin,
                 refusal = refusal,
+                lesson = lesson,
             )
             else -> ExecutionOutcome.NoChanges.Success(
                 executorId = executorId,
@@ -289,6 +291,7 @@ class PlanExecutor(
                 executionEndTimestamp = endTime,
                 message = summary,
                 origin = origin,
+                lesson = lesson,
             )
         }
 
@@ -423,6 +426,34 @@ class PlanExecutor(
                 }
             }
         }
+    }
+
+    /**
+     * What the walk taught, as a sentence a person can read (AMPR-531): which steps worked and
+     * which did not, by what they were asked to do, with the first line of each failure's error.
+     *
+     * [buildSummary]'s counts are for whoever is watching the run. This is for LEARN, which
+     * keeps it for the next run and for the person reading what was learned.
+     */
+    private fun lessonOf(plan: Plan.ForTask, stepOutcomes: List<StepOutcome>): String {
+        val asked = plan.tasks.associate { it.id to it.planStepDescription }
+        fun StepOutcome.name() = (asked[id] ?: stepDescription).trim().trimEnd('.')
+
+        val worked = stepOutcomes.mapNotNull { outcome ->
+            when (outcome) {
+                is StepOutcome.Success -> outcome.name()
+                is StepOutcome.PartialSuccess -> "${outcome.name()} (in part)"
+                else -> null
+            }
+        }
+        val failed = stepOutcomes.filterIsInstance<StepOutcome.Failure>().map { failure ->
+            val error = failure.error.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+            if (error == null) failure.name() else "${failure.name()} ($error)"
+        }
+        return listOfNotNull(
+            worked.takeIf { it.isNotEmpty() }?.joinToString("; ", prefix = "This worked: ", postfix = "."),
+            failed.takeIf { it.isNotEmpty() }?.joinToString("; ", prefix = "This did not work: ", postfix = "."),
+        ).joinToString(" ").ifEmpty { "No step of this plan had anything to do." }
     }
 
     companion object {

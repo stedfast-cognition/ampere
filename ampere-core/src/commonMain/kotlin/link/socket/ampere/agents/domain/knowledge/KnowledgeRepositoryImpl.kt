@@ -87,6 +87,8 @@ class KnowledgeRepositoryImpl(
                 is Knowledge.FromTask -> Tuple5(null, null, null, null, knowledge.taskId)
             }
 
+            val notes = (knowledge as? Knowledge.FromOutcome)?.notes
+
             queries.insertKnowledge(
                 id = id,
                 knowledge_type = knowledgeType.name,
@@ -105,6 +107,9 @@ class KnowledgeRepositoryImpl(
                 confidence = confidence?.probability,
                 sensitivity = sensitivity.name,
                 created_by_event = createdByEvent,
+                lesson_reasoning = notes?.reasoning,
+                lesson_advice = notes?.advice,
+                lesson_evidence_count = notes?.evidenceCount?.toLong(),
             )
 
             // Insert tags
@@ -134,6 +139,7 @@ class KnowledgeRepositoryImpl(
                 sensitivity = sensitivity,
                 createdByEvent = createdByEvent,
                 runId = runId,
+                notes = notes,
             )
         }
     }
@@ -340,6 +346,13 @@ class KnowledgeRepositoryImpl(
             sensitivity = Sensitivity.valueOf(row.sensitivity),
             createdByEvent = row.created_by_event,
             runId = row.run_id,
+            notes = row.lesson_evidence_count?.let { evidenceCount ->
+                LessonNotes(
+                    evidenceCount = evidenceCount.toInt(),
+                    reasoning = row.lesson_reasoning,
+                    advice = row.lesson_advice,
+                )
+            },
         )
     }
 }

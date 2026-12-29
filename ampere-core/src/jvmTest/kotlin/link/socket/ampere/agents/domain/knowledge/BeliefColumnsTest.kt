@@ -161,6 +161,35 @@ class BeliefColumnsTest {
         assertEquals(0.5, entry.confidence)
     }
 
+    // ==================== Lesson notes (AMPR-531) ====================
+
+    @Test
+    fun `a lesson's notes are read back by every search path and recalled with it`() = runBlocking<Unit> {
+        val notes = LessonNotes(evidenceCount = 3, reasoning = "rework followed", advice = "check first")
+        val entry = alice.storeKnowledge(
+            knowledge("checking", learnings = "lighthouse checks avoid rework").copy(notes = notes),
+            taskType = TASK_TYPE,
+        ).getOrThrow()
+
+        assertEquals("lighthouse checks avoid rework", entry.learnings)
+        assertEquals(notes, entry.notes)
+        assertEquals(notes, repository.getKnowledgeById(entry.id).getOrThrow()?.notes)
+        assertEquals(notes, repository.findSimilarKnowledge("lighthouse").getOrThrow().single().notes, "full text")
+
+        val recalled = alice.recallRelevantKnowledge(
+            MemoryContext(taskType = TASK_TYPE, tags = emptySet(), description = "lighthouse"),
+        ).getOrThrow().single()
+        assertEquals(notes, (recalled.knowledge as Knowledge.FromOutcome).notes)
+        assertEquals("lighthouse checks avoid rework\nAdvice: check first", recalled.knowledge.learningsWithAdvice)
+    }
+
+    @Test
+    fun `a write that kept no notes reads back with none`() = runBlocking<Unit> {
+        val entry = alice.storeKnowledge(knowledge("plain")).getOrThrow()
+
+        assertNull(assertNotNull(repository.getKnowledgeById(entry.id).getOrThrow()).notes)
+    }
+
     // ==================== Viewer exclusions (F12) ====================
 
     @Test
