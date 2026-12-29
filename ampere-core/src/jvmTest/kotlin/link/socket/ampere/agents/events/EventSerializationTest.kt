@@ -383,4 +383,32 @@ class EventSerializationTest {
             assertEquals(original, decoded)
         }
     }
+
+    @Test
+    fun `a model call and a judgment round-trip the seat that made them`() {
+        listOf<Event>(
+            providerCallCompleted().copy(seat = "scout"),
+            judgmentRecorded(ModelSnapshot("typesafe", "jev-1.13.0")).copy(seat = "scout"),
+        ).forEach { original ->
+            val encoded = json.encodeToJsonElement(Event.serializer(), original).jsonObject
+
+            assertEquals("\"scout\"", encoded.getValue("seat").toString())
+            assertEquals(original, json.decodeFromJsonElement(Event.serializer(), encoded))
+        }
+    }
+
+    @Test
+    fun `a model call and a judgment with no seat encode without a seat key`() {
+        // AMPR-543: rows stored before the field existed, and every call outside a hosted run,
+        // must keep their shape. Decoding the keyless form is what reading an old row is.
+        listOf<Event>(
+            providerCallCompleted(),
+            judgmentRecorded(ModelSnapshot("typesafe", "jev-1.13.0")),
+        ).forEach { original ->
+            val encoded = json.encodeToJsonElement(Event.serializer(), original).jsonObject
+
+            assertFalse("seat" in encoded.keys, "a seatless ${original.eventType} changed its wire shape")
+            assertEquals(original, json.decodeFromJsonElement(Event.serializer(), encoded))
+        }
+    }
 }

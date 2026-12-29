@@ -19,6 +19,7 @@ import link.socket.ampere.agents.domain.event.SparkRemovedEvent
 import link.socket.ampere.agents.domain.event.ToolEvent
 import link.socket.ampere.agents.domain.routing.capability.CostPolicy
 import link.socket.ampere.agents.domain.routing.capability.ModelDescriptorRegistry
+import link.socket.ampere.agents.events.StoredEvent
 import link.socket.ampere.data.DEFAULT_JSON
 import link.socket.ampere.db.Database
 import link.socket.ampere.db.events.EventStore
@@ -117,6 +118,7 @@ class ArcTraceProjection(
                 phases = phases,
                 completion = completion,
                 undecodedEventCount = undecodedEventCount,
+                usage = RunUsage.of(events.filter { it.isRecordedUnder(runId) }.map { it.toStoredEvent() }),
             )
         }
     }
@@ -128,6 +130,8 @@ class ArcTraceProjection(
                 payload = payload,
                 sequence = sequence,
                 causedBy = caused_by,
+                recordedAt = Instant.fromEpochMilliseconds(recorded_at),
+                runId = run_id,
             )
         } catch (_: SerializationException) {
             null
@@ -224,6 +228,9 @@ class ArcTraceProjection(
                     success = completed.success,
                     errorType = completed.errorType,
                     via = completed.via,
+                    cacheReadInputTokens = completed.usage.cacheReadInputTokens,
+                    cacheWriteInputTokens = completed.usage.cacheWriteInputTokens,
+                    seat = completed.seat,
                 )
 
                 val cost = costByModel[completed.modelId] ?: CostPolicy.Metered
@@ -501,7 +508,28 @@ class ArcTraceProjection(
          * (AMPR-391). Null for a row written before its publisher passed one.
          */
         val causedBy: EventId? = null,
-    )
+        val recordedAt: Instant,
+        val runId: ArcRunId?,
+    ) {
+        /**
+         * Whether this row is part of [run]'s record, and so of what the run cost (AMPR-543).
+         *
+         * Narrower than the query the trace is built from, whose payload match also returns a
+         * row that only mentions the run, or another run's whose id contains this one: counted,
+         * either would bill this run for a call it never made. A row with no envelope run is
+         * counted only when it is a model call that names the run itself.
+         */
+        fun isRecordedUnder(run: ArcRunId): Boolean =
+            runId == run || (runId == null && (event as? ProviderCallCompletedEvent)?.workflowId == run)
+
+        fun toStoredEvent(): StoredEvent = StoredEvent(
+            event = event,
+            sequence = sequence,
+            recordedAt = recordedAt,
+            causedBy = causedBy,
+            runId = runId,
+        )
+    }
 
     private companion object {
         const val RUN_PHASE = "RUN"

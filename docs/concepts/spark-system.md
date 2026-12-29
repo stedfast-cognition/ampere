@@ -30,6 +30,11 @@ last_verified: 2026-12-29
 > `reasoningStep` from it. It reaches the agent the way `phaseSparks` does, and touches
 > neither the stack nor the prompt. See [PropelLoop](propel-loop.md).
 
+> **2026-12-29 (AMPR-543):** a hosted run tells each seat's `SparkBasedAgent` which seat it
+> fills (`_seat`, null everywhere else), and the agent names it on the model calls and
+> judgments it records. It is a label for reading cost per seat: it adds no spark, reaches no
+> prompt and narrows nothing. See [HostedRun](hosted-run.md), invariant 33.
+
 > **2026-12-29 (AMPR-529):** `AutonomousAgent.executePlan` stops at a step whose model call
 > was refused for good, as it does at a held one. The steps it never reaches push no
 > `TaskSpark`, and the refused step's own is popped before the walk returns, so the stack is

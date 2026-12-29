@@ -158,6 +158,11 @@ class AgentLLMService(
      * [UpstreamLlmClient.callWithPromptBoundary].
      */
     private val activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
+    /**
+     * The hosted run's seat this service calls for, stamped on each call's
+     * [ProviderCallCompletedEvent.seat] (AMPR-543). Null for an agent that fills no seat.
+     */
+    private val seat: String? = null,
 ) {
 
     init {
@@ -770,6 +775,7 @@ class AgentLLMService(
                     via = via,
                     transportChoosesModel = transportChoosesModel,
                     refusal = refusal,
+                    seat = seat,
                 ),
                 causedBy = causedBy,
                 runId = routingContext?.workflowId,

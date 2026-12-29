@@ -25,7 +25,12 @@ typealias ArcId = String
  *   discriminator must not fail a whole run's trace — but it no longer drops *silently*: a
  *   non-zero count is how a reader knows the trace it is holding is shorter than the run was.
  *   Zero for a window this build read completely.
+ * @property usage What the run cost, in total and per agent, phase and model: the same fold a
+ *   hosted run reports on its result (AMPR-543). It leaves out what an undecoded row spent, so
+ *   read it beside [undecodedEventCount]. Null, and not encoded, only on a trace stored before
+ *   the field existed.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ArcRunTrace(
     val runId: ArcRunId,
@@ -35,6 +40,8 @@ data class ArcRunTrace(
     val phases: List<PropelPhase> = emptyList(),
     val completion: CompletionRecord? = null,
     val undecodedEventCount: Int = 0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val usage: RunUsage? = null,
 ) {
     /** The window this trace covers. Derived from [runId]; not part of the serialized form. */
     val window: ReplayWindow get() = ReplayWindow.ArcRun(runId)
@@ -87,6 +94,18 @@ data class ModelInvocationTrace(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val via: String? = null,
+    /**
+     * The part of [inputTokens] read from the provider's prompt cache (AMPR-543). Null means
+     * the provider reported no count, and is not encoded, so such a row is unchanged.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cacheReadInputTokens: Int? = null,
+    /** The part of [inputTokens] written to the provider's prompt cache; null as above. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cacheWriteInputTokens: Int? = null,
+    /** The hosted run's seat that made the call (AMPR-543). Null, and not encoded, for none. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val seat: String? = null,
 )
 
 @Serializable
@@ -144,12 +163,25 @@ data class ToolCallProgress(
     val operation: EnvironmentFileOperation? = null,
 )
 
+/**
+ * What one call, or one phase's calls, cost.
+ *
+ * @property cacheReadInputTokens The part of [inputTokens] read from a provider's prompt cache,
+ *   never added on top of it (AMPR-543). [watts] does not discount it. Not encoded while zero,
+ *   so a cost with no cached tokens is stored as it was before the field existed.
+ * @property cacheWriteInputTokens The part of [inputTokens] written to a prompt cache; the same.
+ */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class WattCost(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
     val estimatedUsd: Double? = null,
     val watts: Double = 0.0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cacheReadInputTokens: Int = 0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val cacheWriteInputTokens: Int = 0,
 ) {
     fun plus(other: WattCost): WattCost {
         return WattCost(
@@ -157,11 +189,13 @@ data class WattCost(
             outputTokens = outputTokens + other.outputTokens,
             estimatedUsd = estimatedUsd.plusNullable(other.estimatedUsd),
             watts = watts + other.watts,
+            cacheReadInputTokens = cacheReadInputTokens + other.cacheReadInputTokens,
+            cacheWriteInputTokens = cacheWriteInputTokens + other.cacheWriteInputTokens,
         )
     }
 }
 
-private fun Double?.plusNullable(other: Double?): Double? = when {
+internal fun Double?.plusNullable(other: Double?): Double? = when {
     this == null -> other
     other == null -> this
     else -> this + other
