@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import link.socket.ampere.agents.config.OutputBudgets
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.expectation.Expectations
@@ -67,9 +68,12 @@ import link.socket.ampere.util.logWith
  * ```
  *
  * @property llmService The LLM service for generating plans
+ * @property maxTokens The output cap of the PLAN call; an agent's comes from its
+ *   [OutputBudgets]
  */
 class PlanGenerator(
     private val llmService: AgentLLMService,
+    private val maxTokens: Int = OutputBudgets.DEFAULT_PLAN,
 ) {
 
     private val logger: Logger = logWith("PlanGenerator")
@@ -161,7 +165,7 @@ class PlanGenerator(
             val jsonResponse = llmService.callForJson(
                 prompt = prompt,
                 systemMessage = PLANNING_SYSTEM_MESSAGE,
-                maxTokens = 1000,
+                maxTokens = maxTokens,
                 routingContext = RoutingContext(
                     phase = CognitivePhase.PLAN,
                     agentId = llmService.agentId,

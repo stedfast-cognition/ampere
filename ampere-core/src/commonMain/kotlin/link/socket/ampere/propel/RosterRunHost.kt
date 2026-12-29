@@ -508,7 +508,11 @@ internal class RosterRunHost(
             _workspace = workspace,
             // Phases on, prompt injection on: a hosted run brackets all six phases and
             // lets each spark's `## When <Phase>` section reach the phase it names.
-            _cognitiveConfig = CognitiveConfig(phaseSparks = PhaseSparkConfig(enabled = true)),
+            // AMPR-546: the caps on this seat's own phase calls, as the consumer declared them.
+            _cognitiveConfig = CognitiveConfig(
+                phaseSparks = PhaseSparkConfig(enabled = true),
+                outputBudgets = descriptor.outputBudgets,
+            ),
             _outcomeRepository = descriptor.memory?.outcomes,
             _perceptionContextBuilder = perceptionContextBuilder,
         )

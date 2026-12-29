@@ -25,6 +25,11 @@ last_verified: 2026-12-29
 > with env-var interpolation for `repositoryRoot`. The old `RoleSpark` Kotlin
 > singleton hierarchy has been removed.
 
+> **2026-12-29 (AMPR-546):** `CognitiveConfig` also carries `outputBudgets`, the output caps
+> of the loop's own model calls, and `SparkBasedAgent.executeReasoningStep` reads
+> `reasoningStep` from it. It reaches the agent the way `phaseSparks` does, and touches
+> neither the stack nor the prompt. See [PropelLoop](propel-loop.md).
+
 > **2026-12-29 (AMPR-529):** `AutonomousAgent.executePlan` stops at a step whose model call
 > was refused for good, as it does at a held one. The steps it never reaches push no
 > `TaskSpark`, and the refused step's own is popped before the walk returns, so the stack is

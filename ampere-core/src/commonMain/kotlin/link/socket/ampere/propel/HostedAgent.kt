@@ -1,5 +1,6 @@
 package link.socket.ampere.propel
 
+import link.socket.ampere.agents.config.OutputBudgets
 import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.cognition.CognitiveAffinity
 import link.socket.ampere.agents.domain.cognition.Spark
@@ -106,6 +107,12 @@ import link.socket.ampere.roster.RoleId
  *   Granting and revoking are the consumer's
  *   [UserGrantStore][link.socket.ampere.plug.permission.UserGrantStore]; this only
  *   carries the reading of it.
+ * @property outputBudgets The most output tokens each of this seat's own phase calls may
+ *   produce (AMPR-546): PERCEIVE, PLAN and a model-backed LEARN when it is the host, and a
+ *   step that names no tool on any seat. The default is what every seat was capped at
+ *   before this existed. A budget shapes one call and ends nothing; what ends a run is
+ *   [RunPolicy.quotas]. Raising one can also raise the reasoning effort a thinking model
+ *   is sent: see [OutputBudgets].
  */
 @AmpereStableApi
 data class HostedAgent(
@@ -123,6 +130,7 @@ data class HostedAgent(
     val questions: Map<String, Question> = emptyMap(),
     val upstreamDecisionClient: UpstreamDecisionClient? = null,
     val userGrants: (suspend (PlugManifest) -> UserGrants)? = null,
+    val outputBudgets: OutputBudgets = OutputBudgets(),
 ) {
 
     companion object {
@@ -152,6 +160,7 @@ data class HostedAgent(
             questions: Map<String, Question> = emptyMap(),
             upstreamDecisionClient: UpstreamDecisionClient? = null,
             userGrants: (suspend (PlugManifest) -> UserGrants)? = null,
+            outputBudgets: OutputBudgets = OutputBudgets(),
         ): HostedAgent = HostedAgent(
             id = id,
             role = RoleId(role),
@@ -167,6 +176,7 @@ data class HostedAgent(
             questions = questions,
             upstreamDecisionClient = upstreamDecisionClient,
             userGrants = userGrants,
+            outputBudgets = outputBudgets,
         )
     }
 }
