@@ -38,7 +38,7 @@ class CognitiveRelayFloorTest {
 
     private val highRungConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
 
     private val agentFallback = AIConfiguration_Default(
@@ -62,7 +62,7 @@ class CognitiveRelayFloorTest {
                 rung = CapabilityRung.ONE,
             ),
             ModelDescriptor(
-                modelName = AIModel_Gemini.Flash_2_5.name,
+                modelName = AIModel_Gemini.Flash_3_6.name,
                 providerId = AIProvider_Google.id,
                 capabilities = emptySet(),
                 reasoning = RelativeReasoning.NORMAL,
@@ -90,7 +90,7 @@ class CognitiveRelayFloorTest {
                 rung = CapabilityRung.ONE,
             ),
             ModelDescriptor(
-                modelName = AIModel_Gemini.Flash_2_5.name,
+                modelName = AIModel_Gemini.Flash_3_6.name,
                 providerId = AIProvider_Google.id,
                 capabilities = emptySet(),
                 reasoning = RelativeReasoning.HIGH,
@@ -135,7 +135,7 @@ class CognitiveRelayFloorTest {
         )
 
         assertIs<RoutingResolution.Success>(result)
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
     }
 
     @Test
@@ -297,7 +297,7 @@ class CognitiveRelayFloorTest {
         )
 
         assertIs<RoutingResolution.Success>(result)
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
     }
 
     // --- AMPR-229 Gap B: fall-through configs must be checked against the requirement ---

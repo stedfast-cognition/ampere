@@ -62,7 +62,7 @@ class MeetingParticipationHandlerTest {
         agentId = "meeting-stub-agent",
         aiConfiguration = AIConfiguration_Default(
             provider = AIProvider_Google,
-            model = AIModel_Gemini.Pro_2_5,
+            model = AIModel_Gemini.Flash_3_8,
         ),
         tools = setOf(
             ToolWriteCodeFile(

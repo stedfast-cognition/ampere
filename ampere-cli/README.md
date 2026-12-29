@@ -560,7 +560,6 @@ ai:
 | `opus-4.5` | Complex tasks |
 | `sonnet-5` | General purpose (recommended) |
 | `sonnet-4.6` | Balanced performance |
-| `sonnet-4.5` | Balanced performance |
 | `haiku-4.5` | Fast, simple tasks |
 
 #### OpenAI (GPT)
@@ -583,15 +582,10 @@ ai:
 | `gpt-5.4` | Frontier reasoning (recommended) |
 | `gpt-5.4-mini` | Balanced |
 | `gpt-5.1` | High capability |
-| `gpt-5` | High capability |
-| `gpt-5-mini` | Balanced |
-| `gpt-5-nano` | Fast, efficient |
 | `gpt-4.1` | Reliable |
 | `gpt-4.1-mini` | Cost-effective |
 | `gpt-4o` | Optimized |
 | `gpt-4o-mini` | Fast |
-| `o3` | Advanced reasoning |
-| `o3-mini` | Fast reasoning |
 
 #### Google (Gemini)
 
@@ -609,8 +603,6 @@ ai:
 | `flash-3.8` | Fast (recommended) |
 | `flash-3.6` | Fast |
 | `flash-3.5-lite` | Fastest, cheapest |
-| `pro-2.5` | High capability |
-| `flash-2.5` | Fast |
 | `flash-2.5-lite` | Fastest |
 
 ### Agent Roles
@@ -754,7 +746,7 @@ goal: "Build a secure user authentication system with OAuth2 support"
 ```yaml
 ai:
   provider: gemini
-  model: flash-2.5
+  model: flash-3.8
 
 team:
   - role: engineer

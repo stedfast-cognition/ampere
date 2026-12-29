@@ -40,7 +40,7 @@ import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
  */
 class AgentLlmCallDetailedTest {
 
-    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5)
+    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6)
     private val onDeviceConfig = AIConfiguration_Default(AIProvider_OnDevice, AIModel_OnDevice.AppleFoundationModels)
     private val directConfig = AIConfiguration_Default(AIProvider_Anthropic, AIModel_Claude.Sonnet_5)
     private val routedConfig = AIConfiguration_Default(AIProvider_OpenRouter, AIModel_Claude.Sonnet_5)
@@ -59,7 +59,7 @@ class AgentLlmCallDetailedTest {
 
         assertEquals("from the model of the agent", result.text)
         assertEquals(AIProvider_Google.id, result.providerId)
-        assertEquals(AIModel_Gemini.Flash_2_5.name, result.modelId)
+        assertEquals(AIModel_Gemini.Flash_3_6.name, result.modelId)
         assertEquals("agent_configuration", result.routingReason)
         assertTrue(result.latencyMs >= 0)
     }
@@ -109,7 +109,7 @@ class AgentLlmCallDetailedTest {
 
         assertEquals("from the custom provider", result.text)
         assertEquals(AgentLLMService.CUSTOM_PROVIDER_ROUTING_REASON, result.routingReason)
-        assertEquals(AIModel_Gemini.Flash_2_5.name, result.modelId)
+        assertEquals(AIModel_Gemini.Flash_3_6.name, result.modelId)
     }
 
     @Test

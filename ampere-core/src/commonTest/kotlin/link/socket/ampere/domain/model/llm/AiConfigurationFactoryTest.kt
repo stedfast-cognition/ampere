@@ -30,11 +30,11 @@ class AiConfigurationFactoryTest {
     }
 
     @Test
-    fun `aiConfiguration for Gemini Flash_2_5 has Google provider`() {
-        val config = AIConfigurationFactory.aiConfiguration(AIModel_Gemini.Flash_2_5)
-        assertSame(AIModel_Gemini.Flash_2_5, config.model)
+    fun `aiConfiguration for Gemini Flash_3_6 has Google provider`() {
+        val config = AIConfigurationFactory.aiConfiguration(AIModel_Gemini.Flash_3_6)
+        assertSame(AIModel_Gemini.Flash_3_6, config.model)
         assertSame(AIProvider_Google, config.provider)
-        assertEquals("gemini-2.5-flash", config.model.name)
+        assertEquals("gemini-3.6-flash", config.model.name)
     }
 
     @Test
@@ -46,10 +46,10 @@ class AiConfigurationFactoryTest {
     }
 
     @Test
-    fun `aiConfiguration for OpenAI GPT_5 model uses OpenAI provider`() {
-        val config = AIConfigurationFactory.aiConfiguration(AIModel_OpenAI.GPT_5)
-        assertSame(AIModel_OpenAI.GPT_5, config.model)
+    fun `aiConfiguration for OpenAI GPT_6_Sol model uses OpenAI provider`() {
+        val config = AIConfigurationFactory.aiConfiguration(AIModel_OpenAI.GPT_6_Sol)
+        assertSame(AIModel_OpenAI.GPT_6_Sol, config.model)
         assertSame(AIProvider_OpenAI, config.provider)
-        assertEquals("gpt-5", config.model.name)
+        assertEquals("gpt-6-sol", config.model.name)
     }
 }

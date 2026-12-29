@@ -34,8 +34,8 @@ data object FinancialAgent : AgentDefinition.Bundled(
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
             AIModel_Claude.Opus_5,
-            aiConfiguration(AIModel_Gemini.Pro_2_5),
-            aiConfiguration(AIModel_OpenAI.GPT_5),
+            aiConfiguration(AIModel_Gemini.Flash_3_8),
+            aiConfiguration(AIModel_OpenAI.GPT_6_Sol),
         )
     },
 )

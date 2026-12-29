@@ -27,6 +27,11 @@ sealed class AIModel_Gemini(
     override val makerId: ProviderId
         get() = "google"
 
+    /** Shut down by Google on 2026-12-01, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated(
+        "Google shut gemini-2.5-pro down on 2026-12-01: it refuses a new project's calls and answers an " +
+            "existing project's with another model. Use Flash_3_8.",
+    )
     data object Pro_2_5 : AIModel_Gemini(
         name = _2_5_Pro_NAME,
         displayName = _2_5_Pro_DISPLAY_NAME,
@@ -35,6 +40,11 @@ sealed class AIModel_Gemini(
         limits = _2_5_Pro_LIMITS,
     )
 
+    /** Shut down by Google on 2026-12-01, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated(
+        "Google shut gemini-2.5-flash down on 2026-12-01: it refuses a new project's calls and answers an " +
+            "existing project's with another model. Use Flash_Lite_3_5.",
+    )
     data object Flash_2_5 : AIModel_Gemini(
         name = _2_5_Flash_NAME,
         displayName = _2_5_Flash_DISPLAY_NAME,
@@ -470,14 +480,12 @@ sealed class AIModel_Gemini(
 
         // ---- Models ----
 
-        // Lazy to avoid the JVM class-init cycle: if any data object (Pro_2_5, etc.)
+        // Lazy to avoid the JVM class-init cycle: if any data object (Flash_3_6, etc.)
         // is accessed before this companion finishes initializing, the companion's
         // <clinit> would see that object's INSTANCE as null and commit a list with
         // null entries. Lazy defers evaluation until the companion is fully set up.
         val ALL_MODELS by lazy {
             listOf(
-                Pro_2_5,
-                Flash_2_5,
                 Flash_Lite_2_5,
                 Pro_3_1_Preview,
                 Flash_3_8,

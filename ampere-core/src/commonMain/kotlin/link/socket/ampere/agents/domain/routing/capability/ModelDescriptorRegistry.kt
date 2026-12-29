@@ -244,7 +244,6 @@ class InMemoryModelDescriptorRegistry(
             // ── Anthropic / Claude ────────────────────────────────────────────
             "claude-haiku-4-5" to CapabilityRung.TWO,
             "claude-haiku-5-5" to CapabilityRung.TWO,
-            "claude-sonnet-4-5-20250929" to CapabilityRung.THREE,
             "claude-sonnet-4-6" to CapabilityRung.THREE,
             "claude-sonnet-5" to CapabilityRung.THREE,
             "claude-sonnet-5-5" to CapabilityRung.THREE,
@@ -256,31 +255,29 @@ class InMemoryModelDescriptorRegistry(
             "claude-opus-5-5" to CapabilityRung.FOUR,
             "claude-fable-5-1" to CapabilityRung.FOUR,
             // ── OpenAI / GPT ──────────────────────────────────────────────────
-            "gpt-5-nano" to CapabilityRung.ONE,
             "gpt-4o-mini" to CapabilityRung.ONE,
             "gpt-5.6-luna" to CapabilityRung.ONE,
-            "gpt-5-mini" to CapabilityRung.TWO,
             "gpt-5.4-mini" to CapabilityRung.TWO,
             "gpt-4.1-mini" to CapabilityRung.TWO,
             "gpt-4o" to CapabilityRung.TWO,
-            "o3-mini" to CapabilityRung.TWO,
             "gpt-6-luna" to CapabilityRung.TWO,
             "gpt-4.1" to CapabilityRung.THREE,
             "gpt-5.6-terra" to CapabilityRung.THREE,
-            "gpt-5" to CapabilityRung.FOUR,
             "gpt-5.1" to CapabilityRung.FOUR,
             "gpt-5.4" to CapabilityRung.FOUR,
             "gpt-5.5" to CapabilityRung.FOUR,
             "gpt-5.6-sol" to CapabilityRung.FOUR,
             "gpt-6-sol" to CapabilityRung.FOUR,
-            "o3" to CapabilityRung.FOUR,
             // ── Google / Gemini ───────────────────────────────────────────────
             "gemini-2.5-flash-lite" to CapabilityRung.ONE,
             "gemini-3.5-flash-lite" to CapabilityRung.ONE,
-            "gemini-2.5-flash" to CapabilityRung.TWO,
-            "gemini-3.8-flash" to CapabilityRung.TWO,
             "gemini-3.6-flash" to CapabilityRung.TWO,
-            "gemini-2.5-pro" to CapabilityRung.THREE,
+            // THREE although it is a Flash model (AMPR-530): it is what Google names as
+            // the replacement for gemini-2.5-pro, which held THREE, and what it answers
+            // 2.5 Pro calls with. Left at TWO, Google has no THREE, and that floor —
+            // the code agent's default — resolves to gemini-3.1-pro-preview: a
+            // preview, rated FOUR, at a higher price.
+            "gemini-3.8-flash" to CapabilityRung.THREE,
             "gemini-3.1-pro-preview" to CapabilityRung.FOUR,
             "gemini-4-argon" to CapabilityRung.FOUR,
         )
@@ -343,7 +340,7 @@ class InMemoryModelDescriptorRegistry(
          * Computed on demand (not as a class-load constant). The model lists in
          * each `AIModel.*` companion are declared `by lazy` to break the JVM
          * class-init cycle: without lazy, if any data object (e.g.
-         * `AIModel_Gemini.Flash_2_5`) were accessed before its companion
+         * `AIModel_Gemini.Flash_3_6`) were accessed before its companion
          * finished initializing, `<clinit>` would observe the object's `INSTANCE`
          * as null and permanently commit a list with null entries — causing an NPE
          * here. See the `ALL_MODELS` declarations in `AIModel_Claude` et al.

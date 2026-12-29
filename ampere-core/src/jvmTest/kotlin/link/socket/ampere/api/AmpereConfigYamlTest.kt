@@ -4,7 +4,9 @@ import java.nio.file.Files
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_WithBackups
 import link.socket.ampere.domain.ai.model.AIModel_Gemini
@@ -76,6 +78,31 @@ class AmpereConfigYamlTest {
             )
         } finally {
             configFile.deleteIfExists()
+        }
+    }
+
+    @Test
+    fun `fromYaml refuses the key of a shut-down model and lists the supported ones`() {
+        listOf(
+            "anthropic" to "sonnet-4.5",
+            "openai" to "gpt-5",
+            "openai" to "gpt-5-mini",
+            "openai" to "gpt-5-nano",
+            "openai" to "o3",
+            "openai" to "o3-mini",
+            "gemini" to "pro-2.5",
+            "gemini" to "flash-2.5",
+        ).forEach { (provider, key) ->
+            val configFile = Files.createTempFile("ampere-config", ".yaml")
+            configFile.writeText("ai:\n  provider: $provider\n  model: $key\n")
+            try {
+                val failure = assertFailsWith<IllegalArgumentException>("$provider/$key") {
+                    AmpereConfig.Builder().apply { fromYaml(configFile.toString()) }.build()
+                }
+                assertContains(failure.message.orEmpty(), "model: $key. Supported: ")
+            } finally {
+                configFile.deleteIfExists()
+            }
         }
     }
 }

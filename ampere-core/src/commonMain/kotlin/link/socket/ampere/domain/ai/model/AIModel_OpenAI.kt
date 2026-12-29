@@ -25,6 +25,8 @@ sealed class AIModel_OpenAI(
     override val makerId: ProviderId
         get() = "openai"
 
+    /** Shut down by OpenAI on 2026-12-11, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated("OpenAI shut gpt-5 down on 2026-12-11; every call to it fails. Use GPT_6_Sol.")
     data object GPT_5 : AIModel_OpenAI(
         name = GPT_5_NAME,
         displayName = GPT_5_DISPLAY_NAME,
@@ -33,6 +35,8 @@ sealed class AIModel_OpenAI(
         limits = GPT_5_LIMITS,
     )
 
+    /** Shut down by OpenAI on 2026-12-11, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated("OpenAI shut gpt-5-mini down on 2026-12-11; every call to it fails. Use GPT_6_Luna.")
     data object GPT_5_mini : AIModel_OpenAI(
         name = GPT_5_mini_NAME,
         displayName = GPT_5_mini_DISPLAY_NAME,
@@ -41,6 +45,8 @@ sealed class AIModel_OpenAI(
         limits = GPT_5_mini_LIMITS,
     )
 
+    /** Shut down by OpenAI on 2026-12-11, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated("OpenAI shut gpt-5-nano down on 2026-12-11; every call to it fails. Use GPT_6_Luna.")
     data object GPT_5_nano : AIModel_OpenAI(
         name = GPT_5_nano_NAME,
         displayName = GPT_5_nano_DISPLAY_NAME,
@@ -91,6 +97,8 @@ sealed class AIModel_OpenAI(
         limits = o4_mini_LIMITS,
     )
 
+    /** Shut down by OpenAI on 2026-12-11, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated("OpenAI shut o3 down on 2026-12-11; every call to it fails. Use GPT_6_Sol.")
     data object o3 : AIModel_OpenAI(
         name = o3_NAME,
         displayName = o3_DISPLAY_NAME,
@@ -99,6 +107,8 @@ sealed class AIModel_OpenAI(
         limits = o3_LIMITS,
     )
 
+    /** Shut down by OpenAI on 2026-10-23, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated("OpenAI shut o3-mini down on 2026-10-23; every call to it fails. Use GPT_6_Luna.")
     data object o3_mini : AIModel_OpenAI(
         name = o3_mini_NAME,
         displayName = o3_mini_DISPLAY_NAME,
@@ -1038,9 +1048,6 @@ sealed class AIModel_OpenAI(
         // null entries. Lazy defers evaluation until the companion is fully set up.
         val ALL_MODELS by lazy {
             listOf(
-                GPT_5,
-                GPT_5_mini,
-                GPT_5_nano,
                 GPT_5_1,
                 GPT_5_4,
                 GPT_5_4_mini,
@@ -1054,8 +1061,6 @@ sealed class AIModel_OpenAI(
                 GPT_4_1_mini,
                 GPT_4o,
                 GPT_4o_mini,
-                o3,
-                o3_mini,
             )
         }
     }

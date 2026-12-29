@@ -100,7 +100,7 @@ class PlanGeneratorDependsOnTest {
         AgentLLMService(
             agentConfiguration = AgentConfiguration(
                 agentDefinition = WriteCodeAgent,
-                aiConfiguration = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5),
+                aiConfiguration = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6),
                 llmProvider = { response },
             ),
         ),

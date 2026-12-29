@@ -49,7 +49,7 @@ import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
  */
 class ServedByTest {
 
-    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5)
+    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6)
 
     @Test
     fun `the default callDetailed wraps call and reports nothing`() = runTest {
@@ -75,7 +75,7 @@ class ServedByTest {
 
         assertEquals("answer", result.text)
         assertEquals(AIProvider_Google.id, result.providerId)
-        assertEquals(AIModel_Gemini.Flash_2_5.name, result.modelId)
+        assertEquals(AIModel_Gemini.Flash_3_6.name, result.modelId)
         assertEquals("agent_configuration", result.routingReason)
         assertTrue(result.latencyMs >= 0)
     }

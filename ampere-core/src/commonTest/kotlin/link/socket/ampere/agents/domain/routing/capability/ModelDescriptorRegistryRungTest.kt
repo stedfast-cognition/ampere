@@ -41,7 +41,6 @@ class ModelDescriptorRegistryRungTest {
     @Test
     fun rungOneModels() {
         val expected = listOf(
-            "gpt-5-nano",
             "gpt-4o-mini",
             "gpt-5.6-luna",
             "gemini-2.5-flash-lite",
@@ -57,13 +56,9 @@ class ModelDescriptorRegistryRungTest {
         val expected = listOf(
             "claude-haiku-4-5",
             "claude-haiku-5-5",
-            "gpt-5-mini",
             "gpt-4.1-mini",
             "gpt-4o",
-            "o3-mini",
             "gpt-5.4-mini",
-            "gemini-2.5-flash",
-            "gemini-3.8-flash",
             "gemini-3.6-flash",
             "gpt-6-luna",
         )
@@ -75,13 +70,13 @@ class ModelDescriptorRegistryRungTest {
     @Test
     fun rungThreeModels() {
         val expected = listOf(
-            "claude-sonnet-4-5-20250929",
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
             "gpt-4.1",
             "gpt-5.6-terra",
-            "gemini-2.5-pro",
+            // The replacement Google names for gemini-2.5-pro, which held THREE (AMPR-530).
+            "gemini-3.8-flash",
         )
         expected.forEach { name ->
             assertEquals(CapabilityRung.THREE, descriptors[name]?.rung, "$name should be rung THREE")
@@ -98,13 +93,11 @@ class ModelDescriptorRegistryRungTest {
             "claude-opus-5",
             "claude-fable-5-1",
             "claude-opus-5-5",
-            "gpt-5",
             "gpt-5.1",
             "gpt-5.4",
             "gpt-5.5",
             "gpt-5.6-sol",
             "gpt-6-sol",
-            "o3",
             "gemini-3.1-pro-preview",
             "gemini-4-argon",
         )

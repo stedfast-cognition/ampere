@@ -23,7 +23,7 @@ class RoutingRuleTest {
 
     private val geminiConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
 
     private val openaiConfig = AIConfiguration_Default(

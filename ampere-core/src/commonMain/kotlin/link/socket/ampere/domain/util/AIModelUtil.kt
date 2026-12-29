@@ -18,7 +18,7 @@ fun AIModel.toClientModelId(): ClientModelId =
 fun AIConfiguration.toClientModelId(): ClientModelId =
     ClientModelId(wireModelId)
 
-// o4_mini is deprecated (shut down) but still a subtype the sealed `when` must name.
+// The shut-down models are deprecated but still subtypes the sealed `when` must name.
 @Suppress("DEPRECATION")
 fun AIModel.toKoogLLMModel(): LLModel? = when (this) {
     is AIModel_OpenAI -> when (this) {

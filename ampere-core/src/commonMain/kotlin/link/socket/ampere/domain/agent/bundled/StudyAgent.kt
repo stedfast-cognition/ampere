@@ -33,8 +33,8 @@ data object StudyAgent : AgentDefinition.Bundled(
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
             AIModel_Claude.Sonnet_5,
-            aiConfiguration(AIModel_OpenAI.GPT_4_1),
-            aiConfiguration(AIModel_Gemini.Flash_2_5),
+            aiConfiguration(AIModel_OpenAI.GPT_5_6_Terra),
+            aiConfiguration(AIModel_Gemini.Flash_Lite_3_5),
         )
     },
 )

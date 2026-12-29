@@ -29,7 +29,7 @@ class CognitiveRelayImplTest {
 
     private val geminiConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
 
     private val openaiConfig = AIConfiguration_Default(
@@ -51,7 +51,7 @@ class CognitiveRelayImplTest {
         val context = RoutingContext(phase = CognitivePhase.PERCEIVE)
         val result = relay.resolve(context, openaiConfig)
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.model)
     }
 
     @Test
@@ -157,7 +157,7 @@ class CognitiveRelayImplTest {
 
         // Before hot-swap: routes to Gemini
         val before = relay.resolve(context, openaiConfig)
-        assertEquals(AIModel_Gemini.Flash_2_5, before.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, before.model)
 
         // Hot-swap to Claude
         relay.updateConfig(
@@ -209,7 +209,7 @@ class CognitiveRelayImplTest {
             agentRole = "ProductAgent",
             phase = CognitivePhase.PERCEIVE,
         )
-        assertEquals(AIModel_Gemini.Flash_2_5, relay.resolve(perceiveContext, openaiConfig).model)
+        assertEquals(AIModel_Gemini.Flash_3_6, relay.resolve(perceiveContext, openaiConfig).model)
 
         // Tag rule matches for unmatched phase/role
         val tagContext = RoutingContext(
@@ -235,7 +235,7 @@ class CognitiveRelayImplTest {
             fallbackConfiguration = openaiConfig,
         ) as RoutingResolution.Success
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
         assertEquals("phase:PERCEIVE", result.reason)
     }
 }

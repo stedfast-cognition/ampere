@@ -53,7 +53,7 @@ import link.socket.ampere.domain.ai.provider.AIProvider_OnDevice
  */
 class OnDeviceTokenCountFitTest {
 
-    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_2_5)
+    private val cloudConfig = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_6)
     private val onDeviceConfig = AIConfiguration_Default(AIProvider_OnDevice, AIModel_OnDevice.AppleFoundationModels)
 
     // The dispatcher's seam.

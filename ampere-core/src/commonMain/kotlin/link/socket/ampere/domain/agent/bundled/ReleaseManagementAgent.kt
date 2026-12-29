@@ -87,8 +87,8 @@ data object ReleaseManagementAgent : AgentDefinition.Bundled(
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
             AIModel_Claude.Opus_5,
-            aiConfiguration(AIModel_OpenAI.GPT_4_1),
-            aiConfiguration(AIModel_Gemini.Pro_2_5),
+            aiConfiguration(AIModel_OpenAI.GPT_5_6_Terra),
+            aiConfiguration(AIModel_Gemini.Flash_3_8),
         )
     },
 ) {

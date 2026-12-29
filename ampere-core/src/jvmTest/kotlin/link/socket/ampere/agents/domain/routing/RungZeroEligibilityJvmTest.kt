@@ -163,7 +163,7 @@ class RungZeroEligibilityJvmTest {
 
     @Test
     fun `a YAML override may still re-rate a cloud model`() = runBlocking<Unit> {
-        val cloudModel = AIModel_Gemini.Flash_2_5.name
+        val cloudModel = AIModel_Gemini.Flash_3_6.name
         val source: ModelDescriptorSource = YamlModelDescriptorSource(overrides(cloudModel, "THREE"))
 
         val registry = assertNotNull(InMemoryModelDescriptorRegistry.from(source).getOrNull())

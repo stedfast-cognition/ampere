@@ -180,7 +180,7 @@ class UpstreamLlmClientTest {
         // gpt-5.4 defaults to effort `none`; Ampere never sends `none`.
         listOf(
             config.aiConfiguration,
-            geminiConfiguration(AIModel_Gemini.Flash_2_5),
+            geminiConfiguration(AIModel_Gemini.Flash_Lite_2_5),
             AIConfiguration_Default(provider = AIProvider_OpenAI, model = AIModel_OpenAI.GPT_5_4),
         ).forEach { configuration ->
             val recorder = RecordingUpstreamClient(cannedResponse = "ok")

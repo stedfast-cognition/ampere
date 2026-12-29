@@ -32,8 +32,8 @@ data object MediaAgent : AgentDefinition.Bundled(
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
             AIModel_Gemini.Flash_Lite_2_5,
-            aiConfiguration(AIModel_Gemini.Flash_2_5),
-            aiConfiguration(AIModel_Gemini.Pro_2_5),
+            aiConfiguration(AIModel_Gemini.Flash_Lite_3_5),
+            aiConfiguration(AIModel_Gemini.Flash_3_8),
         )
     },
 )

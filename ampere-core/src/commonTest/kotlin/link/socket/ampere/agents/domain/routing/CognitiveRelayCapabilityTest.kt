@@ -40,7 +40,7 @@ class CognitiveRelayCapabilityTest {
     // Google stands in for the cloud "grid" provider: full capabilities.
     private val gridConfig = AIConfiguration_Default(
         provider = AIProvider_Google,
-        model = AIModel_Gemini.Flash_2_5,
+        model = AIModel_Gemini.Flash_3_6,
     )
 
     private val agentFallback = AIConfiguration_Default(
@@ -62,7 +62,7 @@ class CognitiveRelayCapabilityTest {
                 availabilityGated = true,
             ),
             ModelDescriptor(
-                modelName = AIModel_Gemini.Flash_2_5.name,
+                modelName = AIModel_Gemini.Flash_3_6.name,
                 providerId = AIProvider_Google.id,
                 capabilities = setOf(
                     ProviderCapability.WORLD_KNOWLEDGE,
@@ -123,7 +123,7 @@ class CognitiveRelayCapabilityTest {
 
         val result = relay().resolveWithMetadata(context, agentFallback) as RoutingResolution.Success
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
         assertEquals("capability:${AIProvider_Google.id}", result.reason)
     }
 
@@ -136,7 +136,7 @@ class CognitiveRelayCapabilityTest {
 
         val result = relay().resolveWithMetadata(context, agentFallback) as RoutingResolution.Success
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
         assertEquals("capability:${AIProvider_Google.id}", result.reason)
     }
 
@@ -151,7 +151,7 @@ class CognitiveRelayCapabilityTest {
 
         val result = relay().resolveWithMetadata(context, agentFallback) as RoutingResolution.Success
 
-        assertEquals(AIModel_Gemini.Flash_2_5, result.configuration.model)
+        assertEquals(AIModel_Gemini.Flash_3_6, result.configuration.model)
         assertEquals("capability:${AIProvider_Google.id}", result.reason)
     }
 
@@ -249,7 +249,7 @@ class CognitiveRelayCapabilityTest {
         assertEquals(AIModel_Claude.Sonnet_5.name, fallback.failedModel)
         assertEquals("thermal_throttle", fallback.failureReason)
         assertEquals("Google", fallback.fallbackDecision.providerName)
-        assertEquals(AIModel_Gemini.Flash_2_5.name, fallback.fallbackDecision.modelName)
+        assertEquals(AIModel_Gemini.Flash_3_6.name, fallback.fallbackDecision.modelName)
 
         // The grid pick is still announced, marked as a fallback.
         val selected = events.filterIsInstance<RoutingEvent.RouteSelected>().single()
@@ -295,7 +295,7 @@ class CognitiveRelayCapabilityTest {
         )
 
         assertEquals("Google", decision.providerName)
-        assertEquals(AIModel_Gemini.Flash_2_5.name, decision.modelName)
+        assertEquals(AIModel_Gemini.Flash_3_6.name, decision.modelName)
         assertEquals("capability:${AIProvider_Google.id}", decision.matchedRule)
     }
 

@@ -249,12 +249,12 @@ class ArcRungPropagationTest {
 
         assertEquals("arc-response", agent.callLLM("Implement the feature."))
 
-        // The cheapest catalog model clearing THREE — Gemini 2.5 Pro — not the
+        // The cheapest catalog model clearing THREE — Gemini 3.8 Flash — not the
         // agent's own static fallback (GPT-4.1), which the relay would have used
         // had the floor never reached it.
         val selected = client.lastConfig.get()
         assertNotNull(selected, "the outbound client must have been called with a resolved config")
-        assertEquals(AIModel_Gemini.Pro_2_5.name, selected.model.name)
+        assertEquals(AIModel_Gemini.Flash_3_8.name, selected.model.name)
     }
 
     @Test

@@ -29,9 +29,9 @@ data object BusinessAgent : AgentDefinition.Bundled(
     prompt = PROMPT,
     suggestedAIConfigurationBuilder = {
         aiConfiguration(
-            AIModel_OpenAI.GPT_5,
+            AIModel_OpenAI.GPT_6_Sol,
             aiConfiguration(AIModel_Claude.Opus_5),
-            aiConfiguration(AIModel_Gemini.Pro_2_5),
+            aiConfiguration(AIModel_Gemini.Flash_3_8),
         )
     },
 )
