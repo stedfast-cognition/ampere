@@ -546,20 +546,25 @@ goal: "Build a user authentication system"
 ```yaml
 ai:
   provider: anthropic
-  model: sonnet-5    # Recommended for most tasks
+  model: sonnet-5.6    # Recommended for most tasks
 ```
 
 **Available models:**
 | Model | Best For |
 |-------|----------|
 | `fable-5.1` | Most capable, demanding long-horizon work |
+| `opus-5.6` | Complex reasoning, agentic coding (needs 30-day data retention) |
+| `opus-5.5` | Complex reasoning, agentic coding |
 | `opus-5` | Complex reasoning, agentic coding |
 | `opus-4.8` | Complex reasoning, research |
 | `opus-4.7` | Complex tasks |
 | `opus-4.6` | Complex tasks |
 | `opus-4.5` | Complex tasks |
-| `sonnet-5` | General purpose (recommended) |
+| `sonnet-5.6` | General purpose (recommended) |
+| `sonnet-5.5` | General purpose |
+| `sonnet-5` | General purpose |
 | `sonnet-4.6` | Balanced performance |
+| `haiku-5.5` | Fast, high-volume tasks |
 | `haiku-4.5` | Fast, simple tasks |
 
 #### OpenAI (GPT)
@@ -598,7 +603,7 @@ ai:
 **Available models:**
 | Model | Best For |
 |-------|----------|
-| `argon-4` | Most capable |
+| `carbon-4` | Most capable |
 | `pro-3.1-preview` | Frontier reasoning, preview (`pro-3` is an alias) |
 | `flash-3.8` | Fast (recommended) |
 | `flash-3.6` | Fast |

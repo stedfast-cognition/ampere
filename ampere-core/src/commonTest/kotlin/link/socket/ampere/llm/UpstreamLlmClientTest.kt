@@ -128,7 +128,7 @@ class UpstreamLlmClientTest {
     fun `a gemini 3 call with the default budget keeps the model default effort`() = runTest {
         val recorder = RecordingUpstreamClient(cannedResponse = "ok")
         val service = AgentLLMService(
-            agentConfiguration = config.copy(aiConfiguration = geminiConfiguration(AIModel_Gemini.Argon_4)),
+            agentConfiguration = config.copy(aiConfiguration = geminiConfiguration(AIModel_Gemini.Carbon_4)),
             upstreamLlmClient = recorder,
         )
 

@@ -34,10 +34,12 @@ object AIConfigurationFactory {
 
     /**
      * Creates a default configuration with multiple provider fallbacks.
-     * Order: Gemini 3.8 Flash -> Claude Sonnet 5.5 -> GPT-5.4
+     * Order: Gemini 3.8 Flash -> Claude Sonnet 5.6 -> GPT-5.4
      *
-     * None of the three has an announced shutdown (checked 2026-10-24, AMPR-488).
-     * Sonnet 5.5 replaced Sonnet 5 as its same-price successor. GPT-5.4 stays
+     * None of the three has an announced shutdown (checked 2026-12-29, AMPR-528).
+     * Sonnet 5.6 replaced Sonnet 5.5 as its same-price successor. It defaults to
+     * effort `medium` where Sonnet 5.5 defaulted to `high`, so its answers may be
+     * shorter and cheaper. GPT-5.4 stays
      * ahead of GPT-6 and the GPT-5.6 tiers: they default to reasoning effort
      * `medium`, where Chat Completions refuses function calls, and 5.4 defaults
      * to `none`.
@@ -51,7 +53,7 @@ object AIConfigurationFactory {
                 ),
                 AIConfiguration_Default(
                     provider = AIProvider_Anthropic,
-                    model = AIModel_Claude.Sonnet_5_5,
+                    model = AIModel_Claude.Sonnet_5_6,
                 ),
                 AIConfiguration_Default(
                     provider = AIProvider_OpenAI,

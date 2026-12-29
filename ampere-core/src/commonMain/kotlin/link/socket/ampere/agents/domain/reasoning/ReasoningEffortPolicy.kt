@@ -11,7 +11,7 @@ import link.socket.ampere.domain.ai.model.AIModelFeatures.ThinkingLevel
  * (AMPR-501), which all default to `medium`.
  *
  * A thinking model's output cap includes its thought tokens. Gemini 3 and later
- * think by default (at `medium` on 3.8 Flash and Gemini 4 Argon, at `high` on 3.1
+ * think by default (at `medium` on 3.8 Flash and Gemini 4 Carbon, at `high` on 3.1
  * Pro), and a call whose cap the thinking spends comes back truncated or empty.
  * Ampere's PROPEL calls carry small caps (500 for PERCEIVE, 1000 for PLAN and the
  * outcome evaluation), so the effort is chosen per call rather than left to the

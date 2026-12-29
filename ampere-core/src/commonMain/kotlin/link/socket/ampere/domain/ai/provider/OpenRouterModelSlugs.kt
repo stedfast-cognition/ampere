@@ -8,8 +8,9 @@ import link.socket.ampere.domain.ai.model.AIModel
  * OpenRouter's slug is not the maker's id — `claude-sonnet-4-6` is
  * `anthropic/claude-sonnet-4.6` — and does not follow from it by any rule Ampere
  * could rely on, so every entry is data copied from OpenRouter's model list
- * (`https://openrouter.ai/api/v1/models`, read 2026-10-11, and 2026-10-24 for the
- * October 2026 generation, AMPR-488), never derived.
+ * (`https://openrouter.ai/api/v1/models`, read 2026-10-11, 2026-10-24 for the
+ * October 2026 generation, AMPR-488, and 2026-12-29 for Claude Opus 5.6, Claude
+ * Sonnet 5.6 and Gemini 4 Carbon, AMPR-528), never derived.
  * `OpenRouterModelSlugsDriftGuardTest` fails when a bundled model has neither a
  * slug nor a place in [NOT_OFFERED].
  */
@@ -30,6 +31,8 @@ object OpenRouterModelSlugs {
         "claude-opus-5-5" to "anthropic/claude-opus-5.5",
         "claude-sonnet-5-5" to "anthropic/claude-sonnet-5.5",
         "claude-haiku-5-5" to "anthropic/claude-haiku-5.5",
+        "claude-opus-5-6" to "anthropic/claude-opus-5.6",
+        "claude-sonnet-5-6" to "anthropic/claude-sonnet-5.6",
         // OpenAI
         "gpt-5.1" to "openai/gpt-5.1",
         "gpt-5.4" to "openai/gpt-5.4",
@@ -50,7 +53,7 @@ object OpenRouterModelSlugs {
         "gemini-3.8-flash" to "google/gemini-3.8-flash",
         "gemini-3.6-flash" to "google/gemini-3.6-flash",
         "gemini-3.5-flash-lite" to "google/gemini-3.5-flash-lite",
-        "gemini-4-argon" to "google/gemini-4-argon",
+        "gemini-4-carbon" to "google/gemini-4-carbon",
     )
 
     /**

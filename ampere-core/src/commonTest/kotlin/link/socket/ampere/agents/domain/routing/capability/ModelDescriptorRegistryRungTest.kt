@@ -73,6 +73,7 @@ class ModelDescriptorRegistryRungTest {
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "gpt-4.1",
             "gpt-5.6-terra",
             // The replacement Google names for gemini-2.5-pro, which held THREE (AMPR-530).
@@ -93,13 +94,14 @@ class ModelDescriptorRegistryRungTest {
             "claude-opus-5",
             "claude-fable-5-1",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "gpt-5.1",
             "gpt-5.4",
             "gpt-5.5",
             "gpt-5.6-sol",
             "gpt-6-sol",
             "gemini-3.1-pro-preview",
-            "gemini-4-argon",
+            "gemini-4-carbon",
         )
         expected.forEach { name ->
             assertEquals(CapabilityRung.FOUR, descriptors[name]?.rung, "$name should be rung FOUR")

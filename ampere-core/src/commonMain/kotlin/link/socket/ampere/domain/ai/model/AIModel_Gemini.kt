@@ -93,16 +93,35 @@ sealed class AIModel_Gemini(
         limits = _3_5_Flash_Lite_LIMITS,
     )
 
-    /**
-     * Google's flagship. Its synchronous output cap is 64K; the 1M "long decode"
-     * output needs the background Interactions API, which Ampere does not call.
-     */
+    /** Shut down by Google on 2026-12-15, so not in [ALL_MODELS] and never routed to. */
+    @Deprecated(
+        "Google shut gemini-4-argon down on 2026-12-15: it refuses a new project's calls and answers an " +
+            "existing project's with gemini-4-carbon, at that model's price. Use Carbon_4.",
+        ReplaceWith("Carbon_4"),
+    )
     data object Argon_4 : AIModel_Gemini(
         name = _4_Argon_NAME,
         displayName = _4_Argon_DISPLAY_NAME,
         description = _4_Argon_DESCRIPTION,
         features = _4_Argon_FEATURES,
         limits = _4_Argon_LIMITS,
+    )
+
+    /**
+     * Google's flagship.
+     *
+     * Its output cap here is 32,768, not the 65,536 its model page gives for a synchronous
+     * call. Google's thinking and what's-new pages (read 2026-12-29) split that figure: one
+     * foreground call is capped at 65,536 when it streams and at 32,768 when it does not,
+     * and Ampere's calls do not stream. The 1M "long decode" output needs the background
+     * Interactions API, which Ampere does not call.
+     */
+    data object Carbon_4 : AIModel_Gemini(
+        name = _4_Carbon_NAME,
+        displayName = _4_Carbon_DISPLAY_NAME,
+        description = _4_Carbon_DESCRIPTION,
+        features = _4_Carbon_FEATURES,
+        limits = _4_Carbon_LIMITS,
     )
 
     /**
@@ -140,6 +159,7 @@ sealed class AIModel_Gemini(
         private val _3_6_Flash_TOOLS: List<ProvidedTool<AITool_Gemini>> = _2_5_Pro_TOOLS
         private val _3_5_Flash_Lite_TOOLS: List<ProvidedTool<AITool_Gemini>> = _2_5_Pro_TOOLS
         private val _4_Argon_TOOLS: List<ProvidedTool<AITool_Gemini>> = _2_5_Pro_TOOLS
+        private val _4_Carbon_TOOLS: List<ProvidedTool<AITool_Gemini>> = _2_5_Pro_TOOLS
 
         // ---- Rate Limits ----
 
@@ -221,6 +241,7 @@ sealed class AIModel_Gemini(
         private val _3_6_Flash_RATE_LIMITS = _2_5_Flash_RATE_LIMITS
         private val _3_5_Flash_Lite_RATE_LIMITS = _2_5_Flash_Lite_RATE_LIMITS
         private val _4_Argon_RATE_LIMITS = _2_5_Pro_RATE_LIMITS
+        private val _4_Carbon_RATE_LIMITS = _2_5_Pro_RATE_LIMITS
 
         // ---- Token Limits ----
 
@@ -246,6 +267,13 @@ sealed class AIModel_Gemini(
         // 65,536 is the synchronous cap; the 1,048,576 long-decode figure is
         // background-only.
         private val _4_Argon_TOKEN_LIMITS = _3_1_Pro_Preview_TOKEN_LIMITS
+
+        // 32,768 is the cap on a foreground call that does not stream, which is the only
+        // kind Ampere makes. See Carbon_4.
+        private val _4_Carbon_TOKEN_LIMITS = TokenLimits(
+            contextWindow = CONTEXT_WINDOW_TOKENS,
+            maxOutput = TokenCount._32k,
+        )
 
         // ---- Limits ----
 
@@ -289,6 +317,11 @@ sealed class AIModel_Gemini(
             token = _4_Argon_TOKEN_LIMITS,
         )
 
+        private val _4_Carbon_LIMITS = ModelLimits(
+            rate = _4_Carbon_RATE_LIMITS,
+            token = _4_Carbon_TOKEN_LIMITS,
+        )
+
         // ---- Training Cutoffs ----
 
         private val _2_5_Pro_CUTOFF = GMTDate(
@@ -304,7 +337,7 @@ sealed class AIModel_Gemini(
         private val _2_5_Flash_Lite_CUTOFF = _2_5_Flash_CUTOFF
 
         // Google's Gemini 3 guide gives January 2025 for "Gemini 3 models"; the
-        // 3.5 Flash-Lite, 3.6 Flash, 3.8 Flash and 4 Argon model pages list no
+        // 3.5 Flash-Lite, 3.6 Flash, 3.8 Flash, 4 Argon and 4 Carbon model pages list no
         // cutoff of their own, so they carry the same date until Google says.
         private val _3_1_Pro_Preview_CUTOFF = GMTDate(
             year = 2025,
@@ -319,6 +352,7 @@ sealed class AIModel_Gemini(
         private val _3_6_Flash_CUTOFF = _3_1_Pro_Preview_CUTOFF
         private val _3_5_Flash_Lite_CUTOFF = _3_1_Pro_Preview_CUTOFF
         private val _4_Argon_CUTOFF = _3_1_Pro_Preview_CUTOFF
+        private val _4_Carbon_CUTOFF = _3_1_Pro_Preview_CUTOFF
 
         // --- Supported Inputs ----
 
@@ -336,6 +370,7 @@ sealed class AIModel_Gemini(
         private val _3_6_Flash_SUPPORTED_INPUTS = SupportedInputs.ALL
         private val _3_5_Flash_Lite_SUPPORTED_INPUTS = SupportedInputs.ALL
         private val _4_Argon_SUPPORTED_INPUTS = SupportedInputs.ALL
+        private val _4_Carbon_SUPPORTED_INPUTS = SupportedInputs.ALL
 
         // ---- Model Features ----
 
@@ -423,6 +458,16 @@ sealed class AIModel_Gemini(
             defaultThinking = ThinkingLevel.MEDIUM,
         )
 
+        private val _4_Carbon_FEATURES = AIModelFeatures(
+            availableTools = _4_Carbon_TOOLS,
+            reasoningLevel = RelativeReasoning.HIGH,
+            speed = RelativeSpeed.SLOW,
+            supportedInputs = _4_Carbon_SUPPORTED_INPUTS,
+            trainingCutoffDate = _4_Carbon_CUTOFF,
+            supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.MEDIUM,
+        )
+
         // ---- Model Names ----
 
         private const val _2_5_Pro_NAME = "gemini-2.5-pro"
@@ -474,6 +519,13 @@ sealed class AIModel_Gemini(
         private const val _4_Argon_NAME = "gemini-4-argon"
         private const val _4_Argon_DISPLAY_NAME = "Gemini 4 Argon"
         private const val _4_Argon_DESCRIPTION =
+            "Google's first Gemini 4 reasoning model, built for complex software " +
+                "engineering, deep mathematical and scientific problem solving, " +
+                "and autonomous multi-step agents."
+
+        private const val _4_Carbon_NAME = "gemini-4-carbon"
+        private const val _4_Carbon_DISPLAY_NAME = "Gemini 4 Carbon"
+        private const val _4_Carbon_DESCRIPTION =
             "Google's flagship reasoning model, built for complex software " +
                 "engineering, deep mathematical and scientific problem solving, " +
                 "and autonomous multi-step agents."
@@ -491,7 +543,7 @@ sealed class AIModel_Gemini(
                 Flash_3_8,
                 Flash_3_6,
                 Flash_Lite_3_5,
-                Argon_4,
+                Carbon_4,
             )
         }
     }

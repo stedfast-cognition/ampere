@@ -16,6 +16,8 @@ class CurrentGenerationModelConfigTest {
 
     private val expectedModelNames = listOf(
         "anthropic" to "fable-5.1" to "claude-fable-5-1",
+        "anthropic" to "opus-5.6" to "claude-opus-5-6",
+        "anthropic" to "sonnet-5.6" to "claude-sonnet-5-6",
         "anthropic" to "opus-5.5" to "claude-opus-5-5",
         "anthropic" to "sonnet-5.5" to "claude-sonnet-5-5",
         "anthropic" to "haiku-5.5" to "claude-haiku-5-5",
@@ -36,12 +38,12 @@ class CurrentGenerationModelConfigTest {
         "gemini" to "pro-3.1-preview" to "gemini-3.1-pro-preview",
         "gemini" to "pro-3" to "gemini-3.1-pro-preview",
         "gemini" to "flash-3.8" to "gemini-3.8-flash",
-        "gemini" to "argon-4" to "gemini-4-argon",
+        "gemini" to "carbon-4" to "gemini-4-carbon",
         "gemini" to "flash-3.6" to "gemini-3.6-flash",
         "gemini" to "flash-3.5-lite" to "gemini-3.5-flash-lite",
     )
 
-    /** Keys of models their makers have shut down (AMPR-488, AMPR-530). */
+    /** Keys of models their makers have shut down (AMPR-488, AMPR-528, AMPR-530). */
     private val shutDownModelKeys = listOf(
         "openai" to "o4-mini",
         "openai" to "o3-mini",
@@ -52,6 +54,7 @@ class CurrentGenerationModelConfigTest {
         "anthropic" to "sonnet-4.5",
         "gemini" to "pro-2.5",
         "gemini" to "flash-2.5",
+        "gemini" to "argon-4",
     )
 
     @Test

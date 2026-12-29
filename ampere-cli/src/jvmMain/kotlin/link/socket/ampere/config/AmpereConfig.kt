@@ -70,11 +70,11 @@ data class AmpereConfig(
  * OpenRouter key, so it also takes a `maker` naming whose model table `model` is read from.
  *
  * Models are specified using human-friendly names:
- * - Anthropic: fable-5.1, opus-5.5, opus-5, opus-4.8, opus-4.7, opus-4.6, opus-4.5, sonnet-5.5, sonnet-5,
- *   sonnet-4.6, haiku-5.5, haiku-4.5
+ * - Anthropic: fable-5.1, opus-5.6, opus-5.5, opus-5, opus-4.8, opus-4.7, opus-4.6, opus-4.5, sonnet-5.6,
+ *   sonnet-5.5, sonnet-5, sonnet-4.6, haiku-5.5, haiku-4.5
  * - OpenAI: gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4, gpt-5.4-mini,
  *   gpt-5.1, gpt-4.1, gpt-4.1-mini, gpt-4o, gpt-4o-mini
- * - Gemini: argon-4, pro-3.1-preview (alias: pro-3), flash-3.8, flash-3.6, flash-3.5-lite, flash-2.5-lite
+ * - Gemini: carbon-4, pro-3.1-preview (alias: pro-3), flash-3.8, flash-3.6, flash-3.5-lite, flash-2.5-lite
  */
 @Serializable
 data class AIProviderConfig(

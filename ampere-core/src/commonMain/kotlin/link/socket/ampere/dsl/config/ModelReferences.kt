@@ -14,12 +14,14 @@ import link.socket.ampere.domain.ai.model.AIModel_OpenAI
  */
 object Claude {
     val Fable5_1 = AIModel_Claude.Fable_5_1
+    val Opus5_6 = AIModel_Claude.Opus_5_6
     val Opus5_5 = AIModel_Claude.Opus_5_5
     val Opus5 = AIModel_Claude.Opus_5
     val Opus4_8 = AIModel_Claude.Opus_4_8
     val Opus4_7 = AIModel_Claude.Opus_4_7
     val Opus4_6 = AIModel_Claude.Opus_4_6
     val Opus4_5 = AIModel_Claude.Opus_4_5
+    val Sonnet5_6 = AIModel_Claude.Sonnet_5_6
     val Sonnet5_5 = AIModel_Claude.Sonnet_5_5
     val Sonnet5 = AIModel_Claude.Sonnet_5
     val Sonnet4_6 = AIModel_Claude.Sonnet_4_6
@@ -91,6 +93,13 @@ object GPT {
  * ```
  */
 object Gemini {
+    val Carbon4 = AIModel_Gemini.Carbon_4
+
+    @Suppress("DEPRECATION")
+    @Deprecated(
+        "Google shut gemini-4-argon down on 2026-12-15; it answers an existing project's calls with gemini-4-carbon.",
+        ReplaceWith("Carbon4"),
+    )
     val Argon4 = AIModel_Gemini.Argon_4
     val Pro3_1_Preview = AIModel_Gemini.Pro_3_1_Preview
     val Flash3_8 = AIModel_Gemini.Flash_3_8

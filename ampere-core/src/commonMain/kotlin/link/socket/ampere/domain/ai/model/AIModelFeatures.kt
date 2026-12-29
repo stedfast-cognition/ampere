@@ -7,7 +7,7 @@ import link.socket.ampere.domain.tool.ProvidedTool
 /**
  * @property supportsSamplingParameters Whether the model accepts non-default
  *   sampling parameters (`temperature`, `top_p`). Models that reject them with
- *   a 400 (Claude Opus 4.7+, Sonnet 5, Fable 5.x; OpenAI reasoning models) set
+ *   a 400 (Claude Opus 4.7+, Sonnet 5+, Haiku 5.5, Fable 5.x; OpenAI reasoning models) set
  *   this to `false`, and Ampere omits those fields from the request.
  *   Gemini 3 and later set it too (AMPR-488): Google accepts the fields but
  *   says a temperature below its default of 1.0 can make those models loop or
@@ -33,7 +33,7 @@ data class AIModelFeatures(
      * How much a model reasons before it answers, in the order Google's
      * `thinking_level` and OpenAI's `reasoning_effort` share. [MINIMAL] exists
      * because some models default to it (Gemini 3.5 Flash-Lite). Ampere never
-     * sends it: Gemini 3.8 Flash and Gemini 4 Argon reject it with an error, and
+     * sends it: Gemini 3.8 Flash and Gemini 4 Carbon reject it with an error, and
      * OpenAI's GPT-5.5 onward do not list it.
      */
     @Serializable

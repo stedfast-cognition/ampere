@@ -23,7 +23,7 @@ class ReasoningEffortPolicyTest {
     fun `the PROPEL caps all send low`() {
         // PERCEIVE asks for 500 tokens; PLAN and the outcome evaluation for 1000.
         listOf(500, 1000, ReasoningEffortPolicy.LOW_EFFORT_MAX_TOKENS).forEach { cap ->
-            listOf(AIModel_Gemini.Flash_3_8, AIModel_Gemini.Argon_4, AIModel_Gemini.Pro_3_1_Preview).forEach { model ->
+            listOf(AIModel_Gemini.Flash_3_8, AIModel_Gemini.Carbon_4, AIModel_Gemini.Pro_3_1_Preview).forEach { model ->
                 assertEquals(low, ReasoningEffortPolicy.effortFor(model, cap, null), "${model.name} at $cap")
             }
         }
@@ -33,9 +33,9 @@ class ReasoningEffortPolicyTest {
     fun `a small budget caps an explicit ask for high reasoning`() {
         val context = RoutingContext(preferredReasoning = RelativeReasoning.HIGH)
 
-        assertEquals(low, ReasoningEffortPolicy.effortFor(AIModel_Gemini.Argon_4, 500, context))
-        assertEquals(medium, ReasoningEffortPolicy.effortFor(AIModel_Gemini.Argon_4, 4000, context))
-        assertEquals(high, ReasoningEffortPolicy.effortFor(AIModel_Gemini.Argon_4, 16_000, context))
+        assertEquals(low, ReasoningEffortPolicy.effortFor(AIModel_Gemini.Carbon_4, 500, context))
+        assertEquals(medium, ReasoningEffortPolicy.effortFor(AIModel_Gemini.Carbon_4, 4000, context))
+        assertEquals(high, ReasoningEffortPolicy.effortFor(AIModel_Gemini.Carbon_4, 16_000, context))
     }
 
     @Test
@@ -117,6 +117,8 @@ class ReasoningEffortPolicyTest {
         listOf(
             AIModel_Gemini.Flash_Lite_2_5,
             AIModel_Claude.Opus_5_5,
+            AIModel_Claude.Opus_5_6,
+            AIModel_Claude.Sonnet_5_6,
             AIModel_OpenAI.GPT_5_4,
             AIModel_OpenAI.GPT_4_1,
         ).forEach { model ->
