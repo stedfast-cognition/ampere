@@ -31,6 +31,7 @@ import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.agents.execution.executor.FunctionExecutor
 import link.socket.ampere.goal.GoalBranch
 import link.socket.ampere.llm.UpstreamLlmClient
+import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.decide.UpstreamDecisionClient
 import link.socket.ampere.trace.ArcRunId
 import link.socket.ampere.util.systemFileSystem
@@ -59,6 +60,11 @@ import okio.Path.Companion.toPath
  *   [ArcOutcome.Completed].
  * - [cancel] is a real coroutine cancellation. Flow stops at its next cancellation point,
  *   Pulse is skipped, and the outcome is [ArcOutcome.Cancelled].
+ *
+ * A run also ends early on its own when the transport refuses a model call for a reason no retry
+ * can help (AMPR-529). It ends as [stop] ends one — Pulse runs, the outcome is
+ * [ArcOutcome.Completed] with `success == false` — under [TerminationReason.MODEL_REFUSED], with
+ * the refusal on [FlowResult.refusal].
  *
  * A run that reaches Pulse closes its loop there: Pulse distils each successful outcome into a
  * `Knowledge` entry and stores it through the producing agent's own memory service, tagged with
@@ -433,11 +439,17 @@ class AmpereRuntime(
                         message = "Arc '${arcConfig.name}' completed and met its goal",
                     )
                 } else {
+                    val refusal = outcome.flowResult.refusal
                     runFailure(
                         runId = outcome.runId,
                         startedAt = startedAt,
                         settledAt = settledAt,
-                        message = "Arc '${arcConfig.name}' completed without meeting its goal",
+                        message = if (refusal != null) {
+                            "Arc '${arcConfig.name}' stopped: the model refused the run (${refusal.describe()})"
+                        } else {
+                            "Arc '${arcConfig.name}' completed without meeting its goal"
+                        },
+                        refusal = refusal,
                     )
                 }
             is ArcOutcome.Failed -> runFailure(
@@ -478,6 +490,7 @@ class AmpereRuntime(
         startedAt: Instant,
         settledAt: Instant,
         message: String,
+        refusal: UpstreamRefusal? = null,
     ): ExecutionOutcome.NoChanges.Failure = ExecutionOutcome.NoChanges.Failure(
         executorId = runExecutorId,
         ticketId = runId,
@@ -485,6 +498,7 @@ class AmpereRuntime(
         executionStartTimestamp = startedAt,
         executionEndTimestamp = settledAt,
         message = message,
+        refusal = refusal,
     )
 
     /**

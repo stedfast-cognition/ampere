@@ -2,6 +2,7 @@ package link.socket.ampere.domain.arc
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CancellationException
@@ -9,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Instant
@@ -33,6 +35,12 @@ import link.socket.ampere.domain.agent.bundled.WriteCodeAgent
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.model.AIModel
 import link.socket.ampere.domain.ai.provider.AIProvider
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.UpstreamRefusedException
+import link.socket.ampere.propel.CountingUpstreamLlmClient
+import link.socket.ampere.propel.hostAnswers
+import link.socket.ampere.propel.planJson
+import link.socket.ampere.propel.planStep
 import link.socket.ampere.time.MutableClock
 import okio.Path.Companion.toPath
 
@@ -284,6 +292,73 @@ class FlowPhaseTest {
     }
 
     @Test
+    fun `a transport that refuses for good ends Flow before the next agent and tick`() = runBlocking<Unit> {
+        val client = CountingUpstreamLlmClient { refuse(FINAL_REFUSAL) }
+
+        val (flow, agents) = twoAgentFlow(client)
+        val result = flow.execute()
+
+        assertEquals(TerminationReason.MODEL_REFUSED, result.terminationReason)
+        assertEquals(FINAL_REFUSAL, result.refusal)
+        assertEquals(1, result.finalTick, "no second tick starts")
+        assertEquals(setOf(agents.first().id), result.agentOutcomes.keys, "the second agent gets no turn")
+        // PERCEIVE falls back when its call is refused, so the first agent asks once more, in PLAN.
+        assertEquals(2, client.callCount, "one PERCEIVE and one PLAN, both the first agent's")
+        assertTrue(flow.isComplete())
+        assertEquals(result, flow.snapshot(), "a caller holding the phase reads the same ending")
+    }
+
+    @Test
+    fun `a step refused for good ends Flow as a refused plan does`() = runBlocking<Unit> {
+        val plan = planJson(planStep("Weigh the options", null, null), planStep("Write it down", null, null))
+        val answers = hostAnswers { plan }
+        val client = CountingUpstreamLlmClient { prompt ->
+            if ("Step to carry out:" in prompt) refuse(FINAL_REFUSAL) else answers(prompt)
+        }
+
+        val result = twoAgentFlow(client).first.execute()
+
+        assertEquals(TerminationReason.MODEL_REFUSED, result.terminationReason)
+        assertEquals(FINAL_REFUSAL, result.refusal)
+        assertEquals(1, result.finalTick)
+        assertEquals(3, client.callCount, "PERCEIVE, PLAN and the refused step; the second step asks nothing")
+    }
+
+    @Test
+    fun `an agent refused after another met the goal still ends Flow on the refusal`() = runBlocking<Unit> {
+        val answers = hostAnswers { planJson(planStep("Weigh the options", null, null)) }
+        var spent = false
+        val client = CountingUpstreamLlmClient { prompt ->
+            when {
+                spent -> refuse(FINAL_REFUSAL)
+                "Step to carry out:" in prompt -> "weighed".also { spent = true }
+                else -> answers(prompt)
+            }
+        }
+
+        val result = twoAgentFlow(client).first.execute()
+
+        assertEquals(listOf("goal-1"), result.completedGoals.map { it.id }, "the first agent met the goal")
+        assertEquals(TerminationReason.MODEL_REFUSED, result.terminationReason)
+        assertEquals(FINAL_REFUSAL, result.refusal)
+    }
+
+    @Test
+    fun `a transport whose refusal a retry can help runs to the tick limit`() = runBlocking<Unit> {
+        val client = CountingUpstreamLlmClient {
+            refuse(UpstreamRefusal(retryCanHelp = true, code = "rate_limit_exceeded", status = 429))
+        }
+
+        val (flow, agents) = twoAgentFlow(client)
+        val result = flow.execute()
+
+        assertEquals(TerminationReason.MAX_TICKS_REACHED, result.terminationReason)
+        assertNull(result.refusal)
+        assertEquals(2, result.finalTick)
+        assertEquals(agents.associate { it.id to 2 }, result.agentOutcomes.mapValues { it.value.size })
+    }
+
+    @Test
     fun `shared context tracks goal completion`() {
         val goalTree = GoalTree(
             root = GoalNode(
@@ -341,6 +416,47 @@ class FlowPhaseTest {
         assertTrue(allNodes.any { it.id == "goal-2" })
         assertTrue(allNodes.any { it.id == "goal-3" })
         assertTrue(allNodes.any { it.id == "goal-4" })
+    }
+
+    private fun refuse(refusal: UpstreamRefusal): Nothing =
+        throw UpstreamRefusedException(refusal, "the transport refused the call")
+
+    /** Two spawned agents over [client], and a budget of two ticks. */
+    private fun twoAgentFlow(client: CountingUpstreamLlmClient): Pair<FlowPhase, List<AutonomousAgent<*>>> {
+        val arcConfig = ArcConfig(
+            name = "refusal-arc",
+            agents = listOf(ArcAgentConfig(role = "pm"), ArcAgentConfig(role = "code")),
+            orchestration = OrchestrationConfig(type = OrchestrationType.SEQUENTIAL),
+        )
+        val agents = ArcAgentSpawner(
+            SparkAgentFactory(
+                scope = CoroutineScope(SupervisorJob()),
+                workspace = ExecutionWorkspace(baseDirectory = "/tmp/ampr529-test-workspace"),
+                upstreamLlmClient = client,
+            ),
+        ).spawn(
+            arcConfig,
+            ProjectContext(
+                projectId = "demo",
+                description = "Demo",
+                repositoryRoot = "/tmp".toPath(),
+                architecture = "Layered",
+                conventions = "Kotlin",
+                techStack = listOf("Kotlin"),
+                sources = emptyList(),
+            ),
+        )
+        val flow = FlowPhase(
+            arcConfig = arcConfig,
+            agents = agents,
+            goalTree = GoalTree(root = GoalNode(id = "goal-1", description = "Test goal")),
+            maxTicks = 2,
+        )
+        return flow to agents
+    }
+
+    private companion object {
+        val FINAL_REFUSAL = UpstreamRefusal(retryCanHelp = false, code = "insufficient_credit", status = 402)
     }
 
     /**

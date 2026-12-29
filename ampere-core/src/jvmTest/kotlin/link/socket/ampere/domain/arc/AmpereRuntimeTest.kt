@@ -29,6 +29,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import link.socket.ampere.agents.definition.SparkBasedAgent
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.UpstreamRefusedException
+import link.socket.ampere.propel.CountingUpstreamLlmClient
 import okio.Path.Companion.toPath
 
 class AmpereRuntimeTest {
@@ -599,6 +602,34 @@ class AmpereRuntimeTest {
             val outcome = withTimeout(60_000) { assertIs<ArcOutcome.Completed>(run.await()) }
 
             assertEquals(TerminationReason.MANUAL_STOP, outcome.flowResult.terminationReason)
+        } finally {
+            callerScope.cancel()
+        }
+    }
+
+    @Test
+    fun `a model refusal no retry can help yields a completed, unsuccessful outcome naming it`() = runBlocking<Unit> {
+        val refusal = UpstreamRefusal(retryCanHelp = false, code = "insufficient_credit", status = 402)
+        val callerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val runtime = AmpereRuntime(
+                arcConfig = ArcConfig(name = "refused-arc", agents = listOf(ArcAgentConfig(role = "code"))),
+                projectDir = arcProjectDir("runtime-refused").toString().toPath(),
+                agentScope = callerScope,
+                maxFlowTicks = 5,
+                upstreamLlmClient = CountingUpstreamLlmClient {
+                    throw UpstreamRefusedException(refusal, "the transport refused the call")
+                },
+            )
+
+            // Not thrown and not Failed: like a graceful stop, Pulse still runs.
+            val outcome = assertIs<ArcOutcome.Completed>(runtime.execute("Implement user login"))
+
+            assertFalse(outcome.success)
+            assertEquals(TerminationReason.MODEL_REFUSED, outcome.flowResult.terminationReason)
+            assertEquals(refusal, outcome.flowResult.refusal)
+            assertEquals(1, outcome.flowResult.finalTick)
+            assertEquals(0, outcome.pulseResult.evaluationReport.goalsCompleted)
         } finally {
             callerScope.cancel()
         }

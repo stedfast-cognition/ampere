@@ -7,12 +7,14 @@ import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
 import com.aallam.openai.api.model.ModelId
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.Instant
+import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
+import link.socket.ampere.agents.domain.outcome.OutcomeMemory
 import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepository
 import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepositoryImpl
 import link.socket.ampere.api.internal.DefaultOutcomeService
@@ -27,6 +32,9 @@ import link.socket.ampere.db.Database
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.arc.bridge.ArcSession
 import link.socket.ampere.llm.UpstreamLlmClient
+import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.llm.UpstreamRefusedException
+import link.socket.ampere.propel.CountingUpstreamLlmClient
 import okio.Path.Companion.toPath
 
 /**
@@ -134,6 +142,58 @@ class ArcRunOutcomeRecordingTest {
                 recorded.errorMessage?.contains("hosted-outcome-arc") == true,
                 "the failure message names the Arc: ${recorded.errorMessage}",
             )
+        }
+    }
+
+    @Test
+    fun `a run the model refused for good records the refusal as its failure`() = runBlocking<Unit> {
+        val callerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val runId = "arc-run-refused"
+        val refusal = UpstreamRefusal(retryCanHelp = false, code = "insufficient_credit", status = 402)
+        val recording = OutcomeKeepingRepository(outcomes)
+
+        try {
+            AmpereRuntime(
+                arcConfig = arcConfig("refused-arc"),
+                projectDir = arcProjectDir("arc-outcome-refused").toString().toPath(),
+                agentScope = callerScope,
+                maxFlowTicks = 3,
+                upstreamLlmClient = CountingUpstreamLlmClient {
+                    throw UpstreamRefusedException(refusal, "the transport refused the call")
+                },
+                outcomeRepository = recording,
+            ).execute("Add a health check endpoint", runId = runId)
+        } finally {
+            callerScope.cancel()
+        }
+
+        assertEquals(refusal, assertIs<ExecutionOutcome.NoChanges.Failure>(recording.recorded[runId]).refusal)
+
+        val stored = DefaultOutcomeService(outcomes).forTicket(runId).getOrThrow().single()
+        assertEquals(false, stored.success)
+        assertEquals(
+            "Arc 'refused-arc' stopped: the model refused the run (HTTP 402 insufficient_credit)",
+            stored.errorMessage,
+        )
+    }
+
+    /** Keeps the typed outcome of each row, which the store flattens to its message. */
+    private class OutcomeKeepingRepository(
+        private val delegate: OutcomeMemoryRepository,
+    ) : OutcomeMemoryRepository by delegate {
+        val recorded = ConcurrentHashMap<String, ExecutionOutcome>()
+
+        override suspend fun recordOutcome(
+            ticketId: String,
+            actorId: String?,
+            executorId: String,
+            approach: String,
+            outcome: ExecutionOutcome,
+            timestamp: Instant,
+            runId: String?,
+        ): Result<OutcomeMemory> {
+            recorded[ticketId] = outcome
+            return delegate.recordOutcome(ticketId, actorId, executorId, approach, outcome, timestamp, runId)
         }
     }
 

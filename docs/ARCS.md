@@ -47,13 +47,20 @@ Active work. Agents take turns, each turn running perceive → recall → observ
 - Runs until the goal tree is marked complete or `maxFlowTicks` is reached
   (default 100). Each tick takes its task from the Arc's current goal since
   [AMPR-395](https://linear.app/miley/issue/AMPR-395)
-  (`FlowPhase.taskForCurrentGoal`, `:316-327`) — before that it read the agent's
+  (`FlowPhase.taskForCurrentGoal`, `:305-316`) — before that it read the agent's
   own memory cell, which nothing on this path writes, so the goal never arrived.
   One caveat remains: a goal is marked complete on *any* successful outcome,
-  with no check that it was met (`FlowPhase.kt:329-346`). With a Goal branch
+  with no check that it was met (`FlowPhase.kt:327-346`). With a Goal branch
   wired, each first completion also moves the stored goal to `COMPLETED`
   (`GoalEvent.GoalUpdated`) in the tick that made it; a goal the run never
   meets stays `OPEN` after the run settles.
+- Stops early when the transport refuses a model call for a reason no retry can
+  help, such as an account out of credit or invalid credentials
+  ([AMPR-529](https://linear.app/miley/issue/AMPR-529)). No later step, agent or
+  tick runs. Pulse still does, and the run settles as `ArcOutcome.Completed` with
+  `success == false`, `TerminationReason.MODEL_REFUSED` and the typed refusal on
+  `FlowResult.refusal`. A refusal a retry can help, such as a rate limit, is an
+  ordinary failure and Flow keeps ticking.
 - Each step of a tick runs inside its PROPEL phase's bracket, entered through
   the agent's own phase manager (AMPR-441), so a run's trace shows Perceive,
   Recall, Observe, Plan and Execute under its run id. Observe is an empty
@@ -123,7 +130,7 @@ agents:
 
 `FlowPhase.execute` rejects anything but `SEQUENTIAL` up front —
 `require(arcConfig.orchestration.type == OrchestrationType.SEQUENTIAL)`
-(`FlowPhase.kt:118-120`) — so a `parallel` or `graph` arc config fails the run
+(`FlowPhase.kt:150-152`) — so a `parallel` or `graph` arc config fails the run
 rather than degrading to sequential. The per-tick barrier that parallel
 execution would need exists but is a deliberate no-op (`FlowPhase.kt:348-354`).
 
