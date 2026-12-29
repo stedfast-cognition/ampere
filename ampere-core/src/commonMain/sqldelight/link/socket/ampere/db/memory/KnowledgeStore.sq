@@ -2,6 +2,10 @@
 -- Stores Knowledge entries extracted from Ideas, Outcomes, Perceptions, Plans, and Tasks
 -- Enables semantic retrieval for agent learning and decision-making
 
+-- The three lesson_* columns are a lesson's notes (AMPR-531), added by 17.sqm and so declared last.
+-- When lesson_evidence_count is set, `learnings` is the lesson itself; it is NULL on every older
+-- row, whose text is unchanged. Said up here because SQLite before 3.54 breaks a table whose last
+-- column is dropped after a comment with a comma in it, which the migration tests do.
 CREATE TABLE IF NOT EXISTS KnowledgeStore (
     id TEXT PRIMARY KEY NOT NULL,
 
@@ -32,9 +36,6 @@ CREATE TABLE IF NOT EXISTS KnowledgeStore (
     confidence REAL,                        -- already mapped (F10); NULL when nothing reported one
     sensitivity TEXT NOT NULL DEFAULT 'PUBLIC',  -- PUBLIC | PRIVATE | PROTECTED (`field.Sensitivity`; no CHECK, see 10.sqm)
     created_by_event TEXT,                  -- the KnowledgeStored event that recorded this row (F11)
-
-    -- A lesson's notes (AMPR-531), added by 17.sqm and so last. When lesson_evidence_count is
-    -- set, `learnings` is the lesson itself; NULL on every older row, whose text is unchanged.
     lesson_reasoning TEXT,
     lesson_advice TEXT,
     lesson_evidence_count INTEGER
