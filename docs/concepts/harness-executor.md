@@ -6,7 +6,7 @@ tracked_sources:
   - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/executor/**
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/execution/tools/ToolHarnessCodeChange.kt
 related: [PropelLoop, HostedRun, SparkSystem, CancellationAddress, CognitionTrace, MemoryProvenance]
-last_verified: 2026-10-29
+last_verified: 2026-12-29
 ---
 
 # HarnessExecutor
@@ -21,8 +21,9 @@ harness as the performer. `AcpCodeExecutor` is the first `CodeExecutor` implemen
 `AcpCodeExecutor.claudeCode(...)` binds it to Claude Code through Zed's ACP adapter
 (`npx @zed-industries/claude-code-acp`); and `AcpCodeExecutor.junie(...)` binds it to
 JetBrains' Junie CLI (`junie --acp=true`, AMPR-500). A planner reaches it
-through one built-in tool, `harness_code_change`, and a `RoutedExecutor` in front of the
-engine's single executor slot sends that tool to the harness and everything else to the
+through two built-in tools, `harness_code_change` for a change and `harness_investigate` for a
+question answered without one (AMPR-541), and a `RoutedExecutor` in front of the
+engine's single executor slot sends those tools to the harness and everything else to the
 in-process `FunctionExecutor`.
 
 ## Why it exists
@@ -81,9 +82,12 @@ Three pressures fix the shape:
 - `ampere-core/src/jvmMain/.../api/AmpereConfigYaml.kt` — `harnessesFromYaml(path)`, the SDK's
   YAML route. The CLI reads its own `ampere-cli/.../config/AmpereConfig.kt` (`harnesses:`);
   `AmpereContext` builds `executor` and `harnesses` from it, `StatusCommand` asks each its health.
-- `agents/execution/tools/ToolHarnessCodeChange.kt` — `harness_code_change`, the tool a
-  planner nominates; its own function fails `TOOL_UNAVAILABLE` so an unbound declaration
-  says so.
+- `agents/execution/tools/ToolHarnessCodeChange.kt` — `harness_code_change` and
+  `harness_investigate`, the tools a planner nominates; their own functions fail
+  `TOOL_UNAVAILABLE` so an unbound declaration says so.
+- `SparkBasedAgent.buildPlanStepRequest` — the ticket `HarnessPrompt` prints under `# Task`:
+  described by the parent task's text (a hosted run's goal) and titled by its first line, or
+  titled by the parent's id when it has no text (AMPR-541).
 - `ToolExecutionEngine.performerOf` — reads `executor.performerFor(tool)` for a
   `FunctionTool`; AMPR-444's one engine change. `ToolExecutionEngine.publishToolProgress`
   (AMPR-495) turns each streamed status into a `ToolEvent.ToolExecutionProgress`.
@@ -126,13 +130,28 @@ Three pressures fix the shape:
   its own, retryable. A turn that goes on to `end_turn` is still judged by the audit, with
   the refusals in its account.
 - **Zero changes fails a step that asked for a change.** A turn that ended `end_turn` and
-  touched nothing, on a step whose task is a `Task.CodeChange` or whose tool is
-  `harness_code_change` (bare or seat-namespaced), is a `CodeChanged.Failure(UNEXPECTED)`, retryable, with an empty
-  `partiallyChangedFiles` and the agent's words in `details` (AMPR-507). A harness that
+  touched nothing, on a step whose tool is `harness_code_change` (bare or seat-namespaced) or
+  whose task is a `Task.CodeChange` nominating anything but `harness_investigate`, is a
+  `CodeChanged.Failure(UNEXPECTED)`, retryable, with an empty `partiallyChangedFiles` and the agent's words in `details` (AMPR-507). A harness that
   declined in prose and one that found the work already done end the turn the same way, and
   the step has not done what the plan asked either way. Any other step routed to the harness
   that changes nothing is `NoChanges.Success` with the agent's words. Never a
   `CodeChanged.Success` with an empty list.
+- **Any change fails a step that asked a question.** On `harness_investigate` the rule is the
+  mirror image (AMPR-541): zero changes is `NoChanges.Success` carrying the closing message, and
+  one changed file, inside the write scope or not, is a `CodeChanged.Failure(WORKSPACE_ERROR)`
+  naming every changed path. It is not retryable and nothing is reverted. It holds however the
+  turn ended, because a retry's first snapshot would already contain the change and report none.
+  The turn runs under the request's scope with `writePatterns` emptied, so the prompt says "May
+  write: nothing" and an agent that asks before editing is refused before the disk is touched.
+  The tool decides, not the task's type: the steps planned from a `Task.CodeChange` are
+  `Task.CodeChange` too, whatever they nominate.
+- **The final message is the closing one.** `HarnessTurn.finalMessage` is what the agent said
+  after its last tool call or, when that is blank, the last non-blank text before it (AMPR-541).
+  It leads the outcome's text. `PriorStepResults` clips the middle out of a long result
+  (AMPR-536), so commentary between calls kept in front of it would crowd the summary out of what
+  later steps are shown. An update to
+  a call already seen does not end a message; an update that is the first word of its call does.
 - **Every spawn goes through `ProcessGroups`.** `StdioAcpTransport` holds the
   `CancellationAddress` from spawn, closes stdin first, then `terminate()`s the group. No
   `ProcessBuilder.start()`, no `destroy()`.
@@ -182,6 +201,10 @@ Three pressures fix the shape:
   An `openCode` with no `workspace` starts the agent process in the host process's working
   directory. That is where the binary runs, not where it works: every session is opened with
   `cwd` set to the request's checkout, and the audit observes that checkout.
+- **Let a seat ask the harness a question** — bind `HARNESS_INVESTIGATE_TOOL_ID` to the same
+  executor in the `RoutedExecutor` bindings, add `ToolHarnessInvestigate()` to the run's `tools`
+  and the id to the seat's `RoleConfig.tools`. An edit the agent makes without asking still
+  reaches the disk; it fails the step, and is not undone.
 - **Bind Claude Code** — the same router, with
   `AcpCodeExecutor.claudeCode(environment = mapOf("ANTHROPIC_API_KEY" to key))` as the
   harness. The command defaults to `npx @zed-industries/claude-code-acp`; pass `command` for an
@@ -265,7 +288,11 @@ Three pressures fix the shape:
   and the message is carried for the planner to read, not parsed (AMPR-507).
 - *Deciding "asked for a change" by `Task.CodeChange` alone.* A hosted run's goal is a
   `Task.Step`, so every step it plans is one too; the nominated `harness_code_change` tool is
-  what says the step wanted code changed (AMPR-507).
+  what says the step wanted code changed (AMPR-507). The type misleads the other way too: a
+  step planned from a `Task.CodeChange` is one, and wants no change when it nominates
+  `harness_investigate` (AMPR-541).
+- *Taking a `harness_investigate` turn's edits as a bonus when they are in scope.* The step after
+  it was planned against an unchanged tree, and nothing on the record would say otherwise.
 - *Publishing the agent's message chunks as progress.* They produce no status on purpose;
   the harness's own account rides in the outcome's `diffSummary`.
 - *Adding a CLI config key to `api/AmpereConfigYaml.kt`.* That file is the SDK's `fromYaml`;

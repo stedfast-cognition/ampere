@@ -44,7 +44,9 @@ import link.socket.ampere.agents.execution.request.ExecutionContext
 import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
+import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
+import link.socket.ampere.agents.execution.tools.ToolHarnessInvestigate
 import link.socket.ampere.util.systemFileSystem
 import okio.Path.Companion.toPath
 
@@ -246,6 +248,99 @@ class AcpCodeExecutorTest {
         val success = assertIs<ExecutionOutcome.NoChanges.Success>(completed.result)
         assertEquals("The greeting reads well.", success.message)
         assertEquals(EXECUTOR_ID, success.executorId)
+    }
+
+    // ========================================================================
+    // A read-only step
+    // ========================================================================
+
+    @Test
+    fun `an investigation that changes nothing succeeds with the agent's closing message`() = runTest {
+        val executor = executor({
+            say("Let me look.")
+            update(SessionUpdate.ToolCall(toolCallId = "c1", title = "Search", kind = ToolKind.SEARCH))
+            say("The greeting is built in Greeting.kt.")
+            StopReason.END_TURN
+        })
+        val seatTool = ToolHarnessInvestigate().copy(id = "scout/$HARNESS_INVESTIGATE_TOOL_ID")
+
+        // The fixture's task is a Task.CodeChange: the nominated tool outranks it.
+        val completed = assertIs<ExecutionStatus.Completed>(executor.execute(request(), seatTool).toList().last())
+
+        val success = assertIs<ExecutionOutcome.NoChanges.Success>(completed.result)
+        assertEquals("The greeting is built in Greeting.kt.", success.message)
+        assertEquals(EXECUTOR_ID, success.executorId)
+        val prompt = agents.single().lastPromptText()
+        assertTrue(prompt.contains("Change nothing"), prompt)
+        assertTrue(prompt.contains("May write: nothing"), prompt)
+    }
+
+    @Test
+    fun `an investigation that changes a file fails naming it and reverts nothing`() = runTest {
+        val executor = executor({
+            writeDirectly("$root/src/Greeting.kt", "fun greet() = \"hi\"")
+            say("There was no greeting, so I added one.")
+            StopReason.END_TURN
+        })
+
+        // Inside the write scope: a read-only step may change nothing at all.
+        val statuses = executor.execute(request(scope = kotlinUnderSrc), ToolHarnessInvestigate()).toList()
+
+        val failure = assertIs<ExecutionOutcome.CodeChanged.Failure>(
+            assertIs<ExecutionStatus.Failed>(statuses.last()).result,
+        )
+        assertEquals(ExecutionError.Type.WORKSPACE_ERROR, failure.error.type)
+        assertFalse(failure.error.isRetryable)
+        assertTrue(failure.error.message.contains("\"src/Greeting.kt\""), failure.error.message)
+        assertTrue(failure.error.message.contains("Nothing was reverted"), failure.error.message)
+        assertEquals("There was no greeting, so I added one.", failure.error.details)
+        assertEquals(listOf("src/Greeting.kt"), failure.partiallyChangedFiles)
+        assertTrue(exists("$root/src/Greeting.kt"), "the write is reported, not undone")
+    }
+
+    @Test
+    fun `an investigation's edit is refused when the agent asks and its answer still stands`() = runTest {
+        val executor = executor({
+            val answer = askPermission(edit("$root/src/Greeting.kt"))
+            if (answer.outcome.optionId == "allow") writeDirectly("$root/src/Greeting.kt", "nope")
+            say("There is no greeting yet.")
+            StopReason.END_TURN
+        })
+
+        val statuses = executor.execute(request(scope = kotlinUnderSrc), ToolHarnessInvestigate()).toList()
+
+        assertEquals("reject", agents.single().permissionAnswers.single().outcome.optionId)
+        assertFalse(exists("$root/src/Greeting.kt"))
+        val success = assertIs<ExecutionOutcome.NoChanges.Success>(
+            assertIs<ExecutionStatus.Completed>(statuses.last()).result,
+        )
+        assertTrue(success.message.startsWith("There is no greeting yet."), success.message)
+        assertTrue(success.message.contains("Refused 1 request"), success.message)
+    }
+
+    @Test
+    fun `an investigation cut short after changing a file is not offered for a retry`() = runTest {
+        // A retry's first snapshot would already hold the change, and report none.
+        val executor = executor(
+            {
+                writeDirectly("$root/src/Half.kt", "class Hal")
+                StopReason.MAX_TOKENS
+            },
+            {
+                writeDirectly("$root/src/Other.kt", "class Other")
+                exit()
+                StopReason.END_TURN
+            },
+        )
+
+        repeat(2) {
+            val statuses = executor.execute(request(), ToolHarnessInvestigate()).toList()
+            val failure = assertIs<ExecutionOutcome.CodeChanged.Failure>(
+                assertIs<ExecutionStatus.Failed>(statuses.last()).result,
+            )
+            assertEquals(ExecutionError.Type.WORKSPACE_ERROR, failure.error.type)
+            assertFalse(failure.error.isRetryable)
+        }
     }
 
     // ========================================================================

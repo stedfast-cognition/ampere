@@ -14,7 +14,7 @@ import link.socket.ampere.agents.execution.executor.ExecutorId
  * A `plan` update becomes a `Planning` status. A tool call that edits, deletes or moves
  * files, or that carries a diff, becomes one `Writing` status per path not seen before.
  * Any other new tool call becomes an `Analyzing` status with its title. Message chunks
- * accumulate into [finalMessage] and produce no status.
+ * produce no status; the ones after the last tool call are the [finalMessage].
  *
  * The paths recorded here are what the agent *said* it touched. They are the fallback for
  * the outcome's changed files when the workspace cannot be observed, and the source of each
@@ -29,7 +29,11 @@ class HarnessTurn(
 
     private class CallState(var kind: String?, var title: String?)
 
-    private val message = StringBuilder()
+    /** What the agent has said since its latest tool call. */
+    private val sinceLastCall = StringBuilder()
+
+    /** The latest non-blank text the agent said before a tool call. */
+    private var beforeLastCall = ""
     private val calls = mutableMapOf<String, CallState>()
     private val edited = linkedMapOf<String, EnvironmentFileOperation>()
     private val served = linkedSetOf<String>()
@@ -50,9 +54,14 @@ class HarnessTurn(
     /** One refused permission request: why, and of which kind. */
     data class Refusal(val reason: String, val kind: RefusalKind)
 
-    /** Everything the agent said during the turn, trimmed. */
+    /**
+     * The message the agent closed the turn with, trimmed: what it said after its last tool
+     * call, or, when it said nothing after it, the last thing it said before it (AMPR-541).
+     * The commentary between earlier calls is dropped, because later steps are shown only so
+     * much of a result and it would crowd the summary out.
+     */
     val finalMessage: String
-        get() = message.toString().trim()
+        get() = sinceLastCall.toString().trim().ifEmpty { beforeLastCall }
 
     /** Paths the agent reported editing (workspace-relative when inside it), with the operation. */
     val reportedEdits: Map<String, EnvironmentFileOperation>
@@ -85,7 +94,7 @@ class HarnessTurn(
     /** The statuses [update] produces, in order; often none. */
     fun collect(update: SessionUpdate): List<ExecutionStatus> = when (update) {
         is SessionUpdate.AgentMessageChunk -> {
-            update.content.text?.let { message.append(it) }
+            update.content.text?.let { sinceLastCall.append(it) }
             emptyList()
         }
         is SessionUpdate.Plan -> listOf(
@@ -98,17 +107,30 @@ class HarnessTurn(
             ),
         )
         is SessionUpdate.ToolCall -> {
+            endMessage()
             val state = CallState(kind = update.kind, title = update.title)
             calls[update.toolCallId] = state
             statusesFor(state, update.locations, update.content, isNew = true)
         }
         is SessionUpdate.ToolCallUpdate -> {
-            val state = calls.getOrPut(update.toolCallId) { CallState(kind = null, title = null) }
+            // Progress on a call already seen may arrive while the agent is talking, so only an
+            // update that is the first word of its call ends the message before it.
+            val state = calls.getOrPut(update.toolCallId) {
+                endMessage()
+                CallState(kind = null, title = null)
+            }
             update.kind?.let { state.kind = it }
             update.title?.let { state.title = it }
             statusesFor(state, update.locations.orEmpty(), update.content.orEmpty(), isNew = false)
         }
         is SessionUpdate.Other -> emptyList()
+    }
+
+    /** A tool call begins: what was said up to it is no longer the closing message. */
+    private fun endMessage() {
+        val said = sinceLastCall.toString().trim()
+        if (said.isNotEmpty()) beforeLastCall = said
+        sinceLastCall.clear()
     }
 
     private fun statusesFor(

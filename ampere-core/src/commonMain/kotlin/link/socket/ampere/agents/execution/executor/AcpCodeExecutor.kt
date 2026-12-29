@@ -20,6 +20,7 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import link.socket.ampere.AMPERE_RUNTIME_VERSION
 import link.socket.ampere.agents.domain.RunId
+import link.socket.ampere.agents.domain.cognition.FileAccessScope
 import link.socket.ampere.agents.domain.error.ExecutionError
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.status.ExecutionStatus
@@ -60,6 +61,7 @@ import link.socket.ampere.agents.execution.results.ExecutionResult
 import link.socket.ampere.agents.execution.results.ExecutionResultCodeChanges
 import link.socket.ampere.agents.execution.results.FileChangeResult
 import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
+import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.agents.health.ExecutorSystemHealth
 import link.socket.ampere.util.ioDispatcher
@@ -87,6 +89,11 @@ import okio.Path.Companion.toPath
  * its tool is `harness_code_change` — because the step has not done what the plan asked,
  * whatever the agent said about why; otherwise it is a [ExecutionOutcome.NoChanges.Success]
  * (D3, AMPR-507).
+ *
+ * A step whose tool is `harness_investigate` asks a question instead (AMPR-541). Its turn runs
+ * under the request's scope with every write taken away, a turn that changed nothing is a
+ * [ExecutionOutcome.NoChanges.Success] carrying the agent's closing message, and a turn that
+ * changed anything fails, naming the paths.
  *
  * The fence (D4) has five layers and this class is three of them. The session is rooted at
  * the workspace. Every `session/request_permission` is answered by a [HarnessFence] from the
@@ -159,6 +166,18 @@ class AcpCodeExecutor(
         data object TimedOut : TurnEnd
 
         data class Failed(val cause: Exception) : TurnEnd
+    }
+
+    /** What the step wants of the turn, which decides what zero changes and any change mean. */
+    private enum class Asked {
+        /** A code change: a turn that makes none has not done the step. */
+        CHANGE,
+
+        /** An answer: a turn that changes anything has not done the step. */
+        ANSWER,
+
+        /** Neither in particular: a tool of the consumer's own, bound to the harness. */
+        EITHER,
     }
 
     private val scope = readerScope ?: CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -242,7 +261,14 @@ class AcpCodeExecutor(
             return@flow
         }
 
-        val fence = HarnessFence(target.baseDirectory, request.fileAccessScope, policy)
+        val asked = askedOf(request, tool)
+        // A read-only step's edits are refused when the agent asks, not only found afterwards.
+        val fileAccess = if (asked == Asked.ANSWER) {
+            request.fileAccessScope?.copy(writePatterns = emptySet()) ?: FileAccessScope.ReadOnly
+        } else {
+            request.fileAccessScope
+        }
+        val fence = HarnessFence(target.baseDirectory, fileAccess, policy)
         val turn = HarnessTurn(id, fence)
         val observer = observerFactory(target)
         val before = observer.snapshot()
@@ -255,15 +281,24 @@ class AcpCodeExecutor(
             ),
         )
 
-        val prompt = HarnessPrompt.render(request, target, request.fileAccessScope)
+        val prompt = HarnessPrompt.render(request, target, fileAccess, readOnly = asked == Asked.ANSWER)
         val end = runTurn(live, sessionId, fence, turn, prompt)
 
         val after = observer.snapshot()
-        // A hosted run offers the tool seat-namespaced (`doer/harness_code_change`).
-        val askedForChange = request.context.task is Task.CodeChange ||
-            RoutedExecutor.bareIdOf(tool.id) == HARNESS_CODE_CHANGE_TOOL_ID
-        emit(settle(request, startedAt, live, fence, turn, end, before, after, askedForChange))
+        emit(settle(request, startedAt, live, fence, turn, end, before, after, asked))
     }
+
+    /**
+     * The nominated tool speaks first: a planner may emit a [Task.CodeChange] for any tool, the
+     * read-only one included. A hosted run offers a tool seat-namespaced
+     * (`doer/harness_code_change`), so ids are compared bare.
+     */
+    private fun askedOf(request: ExecutionRequest<*>, tool: Tool<*>): Asked =
+        when (RoutedExecutor.bareIdOf(tool.id)) {
+            HARNESS_INVESTIGATE_TOOL_ID -> Asked.ANSWER
+            HARNESS_CODE_CHANGE_TOOL_ID -> Asked.CHANGE
+            else -> if (request.context.task is Task.CodeChange) Asked.CHANGE else Asked.EITHER
+        }
 
     /** Ends the agent process, if any. No call spawns another afterwards. */
     suspend fun close() {
@@ -345,8 +380,12 @@ class AcpCodeExecutor(
         end: TurnEnd,
         before: Result<Map<String, Fingerprint>>,
         after: Result<Map<String, Fingerprint>>,
-        askedForChange: Boolean,
+        asked: Asked,
     ): ExecutionStatus {
+        // The stream is gone or the result unreadable: this process is finished with. The next
+        // call spawns a fresh one.
+        if (end is TurnEnd.Failed && end.cause !is AcpRemoteException) markDead(live)
+
         val observed = before.isSuccess && after.isSuccess
         val changed: List<String> = if (observed) {
             WorkspaceObserver.changedBetween(before.getOrThrow(), after.getOrThrow()).sorted()
@@ -364,9 +403,25 @@ class AcpCodeExecutor(
         }
         val summary = listOf(turn.finalMessage).filter { it.isNotBlank() } + notes
 
+        if (asked == Asked.ANSWER && changed.isNotEmpty()) {
+            // However the turn ended: a retry would snapshot the changed tree as its starting
+            // point and report the change as none.
+            return failed(
+                request = request,
+                startedAt = startedAt,
+                type = ExecutionError.Type.WORKSPACE_ERROR,
+                message = "$displayName changed files on a read-only step: " +
+                    changed.joinToString { path -> "\"$path\"" } +
+                    ". Nothing was reverted.",
+                details = summary.joinToString("\n").ifBlank { null },
+                retryable = false,
+                partiallyChangedFiles = changed,
+            )
+        }
+
         return when (end) {
             is TurnEnd.Finished -> when (end.result.reason) {
-                StopReason.END_TURN -> settleEndTurn(request, startedAt, fence, turn, changed, summary, askedForChange)
+                StopReason.END_TURN -> settleEndTurn(request, startedAt, fence, turn, changed, summary, asked)
                 StopReason.MAX_TOKENS, StopReason.MAX_TURN_REQUESTS -> failed(
                     request = request,
                     startedAt = startedAt,
@@ -445,20 +500,15 @@ class AcpCodeExecutor(
                     retryable = false,
                     partiallyChangedFiles = changed,
                 )
-                else -> {
-                    // The stream is gone or the result unreadable: this process is finished
-                    // with. The next call spawns a fresh one.
-                    markDead(live)
-                    failed(
-                        request = request,
-                        startedAt = startedAt,
-                        type = ExecutionError.Type.TOOL_UNAVAILABLE,
-                        message = "$displayName stopped mid-turn: ${cause.message}",
-                        details = summary.joinToString("\n").ifBlank { null },
-                        retryable = true,
-                        partiallyChangedFiles = changed,
-                    )
-                }
+                else -> failed(
+                    request = request,
+                    startedAt = startedAt,
+                    type = ExecutionError.Type.TOOL_UNAVAILABLE,
+                    message = "$displayName stopped mid-turn: ${cause.message}",
+                    details = summary.joinToString("\n").ifBlank { null },
+                    retryable = true,
+                    partiallyChangedFiles = changed,
+                )
             }
         }
     }
@@ -470,7 +520,7 @@ class AcpCodeExecutor(
         turn: HarnessTurn,
         changed: List<String>,
         summary: List<String>,
-        askedForChange: Boolean,
+        asked: Asked,
     ): ExecutionStatus {
         val offenders = changed.mapNotNull { path ->
             (fence.checkWrite(path) as? HarnessFence.Verdict.Refused)?.let { path to it.reason }
@@ -488,7 +538,7 @@ class AcpCodeExecutor(
                 partiallyChangedFiles = changed,
             )
         }
-        if (changed.isEmpty() && askedForChange) {
+        if (changed.isEmpty() && asked == Asked.CHANGE) {
             // AMPR-507: an agent that declines in prose ends the turn exactly as one that found
             // the work already done. The audit decides, not the agent's words: the step asked
             // for a change and none was made. The agent's account rides in `details`.

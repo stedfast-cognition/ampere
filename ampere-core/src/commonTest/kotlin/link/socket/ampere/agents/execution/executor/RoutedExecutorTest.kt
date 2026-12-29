@@ -4,11 +4,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.config.AgentActionAutonomy
+import link.socket.ampere.agents.domain.error.ExecutionError
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.status.ExecutionStatus
 import link.socket.ampere.agents.domain.status.TaskStatus
@@ -21,7 +23,9 @@ import link.socket.ampere.agents.execution.request.ExecutionContext
 import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
+import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
+import link.socket.ampere.agents.execution.tools.ToolHarnessInvestigate
 import link.socket.ampere.roster.RoleId
 import link.socket.ampere.roster.SeatTool
 
@@ -105,6 +109,28 @@ class RoutedExecutorTest {
         assertTrue(ran, "the default ran the tool's own function")
         assertEquals(FunctionExecutor.DEFAULT_ID, assertIs<ExecutionStatus.Completed>(outcome).executorId)
         assertEquals(FunctionExecutor.DEFAULT_ID, routed.performerFor(tool))
+    }
+
+    @Test
+    fun `the read only harness tool is bound by its own id and says so when it is not`() = runTest {
+        val tool = ToolHarnessInvestigate()
+        val both = RoutedExecutor(
+            default = default,
+            bindings = mapOf(HARNESS_CODE_CHANGE_TOOL_ID to harness, HARNESS_INVESTIGATE_TOOL_ID to harness),
+        )
+
+        val bound = both.execute(request(), tool).last()
+        val unbound = routed.execute(request(), tool).last()
+
+        assertEquals("harness", assertIs<ExecutionStatus.Completed>(bound).executorId)
+        val failure = assertIs<ExecutionOutcome.CodeChanged.Failure>(assertIs<ExecutionStatus.Failed>(unbound).result)
+        assertEquals(ExecutionError.Type.TOOL_UNAVAILABLE, failure.error.type)
+        assertTrue(
+            failure.error.message.contains("No code executor is bound for harness_investigate"),
+            failure.error.message,
+        )
+        assertNull(tool.parameterStrategy, "the engine makes no model call before dispatch")
+        assertNull(tool.argumentSchema)
     }
 
     @Test

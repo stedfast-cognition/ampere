@@ -157,7 +157,8 @@ class HostedRunHarnessExecutorTest {
         assertEquals(result.runId, writing.runId)
 
         val prompt = agent.lastPromptText()
-        assertTrue(prompt.contains("Add a greeting"), prompt)
+        // AMPR-541: the task is the run's goal in its own words, not the goal's id.
+        assertTrue(prompt.startsWith("# Task\nGreet the user on start-up\n\n# This step\nAdd a greeting\n"), prompt)
         assertTrue(prompt.contains(checkout.absolutePath), prompt)
         assertEquals(checkout.absolutePath, agent.sessions.single().cwd)
     }
