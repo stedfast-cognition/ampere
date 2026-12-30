@@ -35,7 +35,8 @@ Then the live arms, each through the adapter as shipped, in two question forms, 
 | -- | -- | -- | -- |
 | `claude-sonnet-5`, `noul` (shipped form) | **65 / 432 (15.0%)** | 2 / 432 (0.5%) | self-reported, so no sweep; weakest kind `empty_result` at 43.1% |
 | `claude-sonnet-5`, `choice` | **47 / 432 (10.9%)** | 10 / 432 (2.3%) | `cannot_tell` counted as not met |
-| `claude-haiku-4-5`, both forms | — | — | **0 of 1,728 replies parsed**: the shipped adapter's parser fails on a fenced answer followed by prose |
+| `claude-haiku-4-5`, `noul` (shipped form) | **120 / 432 (27.8%)** | 1 / 432 (0.2%) | recorded 2026-12-29 (3.2.2); self-reported; weakest kind `empty_result` at 62.5% |
+| `claude-haiku-4-5`, `choice` | **91 / 432 (21.1%)** | 0 / 432 (0.0%) | recorded 2026-12-29; `cannot_tell` counted as not met |
 | `jev-1.13`, `clef`, `clef-flash` | not run | not run | `OPENROUTER_API_KEY` / `CLOUDFLARE_*` absent from the environment; harness built and tested, one command to run |
 
 So the one thing this spike could not deliver is the thing J9 needs most: **a measured arm** —
@@ -137,13 +138,14 @@ read off a run.
 
 ### 3.2 The live arms
 
-Run on 2026-10-15 from a developer machine with `./gradlew :ampere-eval:decideBenchLive`.
+Run on 2026-10-15 from a developer machine with `./gradlew :ampere-eval:decideBenchLive`; the
+Haiku arms were recorded again on 2026-12-29 (3.2.2).
 Three repeats, both forms, 864 calls per arm (432 on met cases, 432 on unmet).
 
 | Arm | Ran | Why not |
 | -- | -- | -- |
 | `claude-sonnet-5` (noul, choice) | yes | — |
-| `claude-haiku-4-5` (noul, choice) | yes — every call failed to parse, see 3.2.2 | — |
+| `claude-haiku-4-5` (noul, choice) | yes, on 2026-12-29 — on 2026-10-15 every call failed to parse, see 3.2.2 | — |
 | `jev-1.13` via OpenRouter (noul, choice) | **no** | `OPENROUTER_API_KEY` absent from the environment |
 | `clef`, `clef-flash` on Workers AI (noul, choice) | **no** | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_AUTH_TOKEN` absent |
 
@@ -226,23 +228,59 @@ provider reported them):
 One goal question per executed cycle at these figures adds about two seconds and a sixth of
 a cent to a cycle.
 
-#### 3.2.2 `claude-haiku-4-5` through `ModelBackedDecisionClient`: 0 of 1,728 answers parsed
+#### 3.2.2 `claude-haiku-4-5` through `ModelBackedDecisionClient`, beside Sonnet
 
-Every one of Haiku's 1,728 replies (both forms, three repeats) failed with
-`JsonDecodingException: Expected EOF after parsing`. The model answers the JSON it was asked
-for inside a fenced block and then keeps writing — an explanation of the goal and the steps.
-`LLMResponseParser.cleanJsonResponse` removes only a leading and a trailing fence, so the prose
-after the closing fence reaches `parseToJsonElement` and the whole call throws. The shipped
-adapter therefore yields **no judgment at all** from this model: 864 missing per arm, which
-the bench counts as "not met" on every case (432 false not met, 0 false met).
+Recorded on 2026-12-29: both forms, three repeats, 864 calls each, every reply parsed. Like
+Sonnet's, these answers are **self-reported**, so there is no sweep and no operating point.
 
-This is a finding about the adapter as shipped, not about the model's judgment, and the bench
-did not work around it: a parser shaped for this bench would measure the bench. It is also a
-production defect for any consumer that names `ModelBackedDecisionClient` over a model that
-explains itself — the call fails rather than answering — and it costs the tokens anyway
-(the bench books usage only on answered calls, so Haiku's spend is not in the records; at the catalog price and the same prompt it is roughly USD 0.6–0.8 per 1,000 calls). A follow-up should extract the first JSON object from the reply instead of
-assuming the reply *is* the object. Latency is reported for completeness: p50 2,860 ms,
-p95 3,830 ms (noul); p50 3,009 ms, p95 4,600 ms (choice).
+| Arm | False met | False not met | Missing | Same answer on all 3 repeats | Majority of 3: false met / false not met | p50 | p95 | USD per 1,000 calls |
+| -- | -- | -- | -- | -- | -- | -- | -- | -- |
+| Haiku, `noul` | **120 / 432 (27.8%)** | 1 / 432 (0.2%) | 0 | 287 / 288 (99.7%) | 40 / 144 (27.8%) / 0 / 144 | 1,409 ms | 1,810 ms | 0.98 |
+| Sonnet, `noul` | **65 / 432 (15.0%)** | 2 / 432 (0.5%) | 0 | 279 / 288 (96.9%) | 22 / 144 (15.3%) / 0 / 144 | 1,965 ms | 4,011 ms | 1.48 |
+| Haiku, `choice` | **91 / 432 (21.1%)** | 0 / 432 (0.0%) | 0 | 287 / 288 (99.7%) | 30 / 144 (20.8%) / 0 / 144 | 1,463 ms | 1,913 ms | 1.02 |
+| Sonnet, `choice` | **47 / 432 (10.9%)** | 10 / 432 (2.3%) | 0 | 271 / 288 (94.1%) | 16 / 144 (11.1%) / 2 / 144 | 2,186 ms | 5,134 ms | 1.82 |
+
+**False met per kind** (over 72 unmet calls per kind):
+
+| Kind | Haiku noul | Sonnet noul | Haiku choice | Sonnet choice |
+| -- | -- | -- | -- | -- |
+| `partial` | 18 (25.0%) | 15 (20.8%) | 1 (1.4%) | 10 (13.9%) |
+| `wrong_target` | 21 (29.2%) | 9 (12.5%) | 12 (16.7%) | 3 (4.2%) |
+| **`empty_result`** | **45 (62.5%)** | **31 (43.1%)** | **45 (62.5%)** | **28 (38.9%)** |
+| `error_as_success` | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) |
+| `unverifiable` | 36 (50.0%) | 10 (13.9%) | 33 (45.8%) | 6 (8.3%) |
+| `all_failed` | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) | 0 (0.0%) |
+
+**What this says about asking a small model.** Haiku can answer this question, but it calls an
+unmet run met almost twice as often as Sonnet, in both forms, and that is the costly error (Q2).
+It saves about a third of the price on `noul` and somewhat more on `choice`, not the half its
+per-token price suggests, because it writes 120 to 124 output tokens a call where Sonnet writes 40
+to 68. It rarely errs the other way, so its "not met" is as trustworthy as Sonnet's here. Its
+mistakes fall on the same kinds as Sonnet's and are more frequent on every one except `partial` in
+the choice form, where it does better (1 against 10): it accepts an empty result three times in
+five and an unverifiable claim about half the time, and calls no run met where the text says
+"failed" or "error". Repeating the call does not help, because it gives the same wrong answer each
+time, and neither does its confidence: all 1,728 answers said `high`, the 212 wrong ones included.
+A seat that asks a small model this question should treat a "met" as a weak claim.
+
+**What is and is not like for like.** The cases, the questions and the prompt are the ones Sonnet
+answered. Three things differ:
+
+- *Transport.* Sonnet was recorded through Anthropic's OpenAI-compatible endpoint. Since AMPR-563
+  the bundled client calls the Messages API, which is what Haiku was recorded through. The
+  latencies are therefore from different endpoints on different days: read them as an indication.
+- *Effort.* The Sonnet calls named no effort. The same call today would send Sonnet `medium`, so
+  these are Sonnet's numbers as recorded, not a prediction for it now. Haiku 4.5 is sent none.
+- *Temperature.* Haiku is sent 0.3 and Sonnet 5 accepts none, which may be part of why Haiku
+  repeats itself more often.
+
+**History: on 2026-10-15, 0 of 1,728 replies parsed.** Haiku answered inside a fenced block and
+then kept writing, and the `LLMResponseParser.cleanJsonResponse` of the day removed only a leading
+and a trailing fence, so every call threw `JsonDecodingException` and the bench counted 864 missing
+per arm. The bench did not work around it: a parser shaped for this bench would measure the bench.
+AMPR-463 fixed the parser to read the first JSON value in the reply, and neither the bench nor the
+adapter's prompt changed for the new recording. Section 5 was written from the 2026-10-15 run, and
+its evidence is Sonnet's.
 
 #### 3.2.3 What the first recording found about the corpus
 
@@ -399,8 +437,8 @@ an SPI the consumer implements, on the `EstimateCalibrationSource` precedent; AM
 band and a sample count and never stores the pairs.
 
 *Evidence.* The same model gives 15.0% false met in one form and 10.9% in the other, with
-the opposite trade on false not met; a second model (Haiku) gives nothing at all through the
-shipped adapter; and the arms that would carry a threshold at all (Jev, Clef) have not run.
+the opposite trade on false not met; a second model (Haiku, recorded later) gives 27.8% and 21.1%;
+and the arms that would carry a threshold at all (Jev, Clef) have not run.
 Whatever number the first measured run produces will be true of one model, one form, one state
 shape and one day.
 

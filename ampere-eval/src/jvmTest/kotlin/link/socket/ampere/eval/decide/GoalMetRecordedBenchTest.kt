@@ -120,15 +120,15 @@ class GoalMetRecordedBenchTest {
 
     private companion object {
         /**
-         * From the live run of 2026-10-15 (three repeats, 288 cases, 432 met and 432 unmet calls per
-         * arm). The Haiku arms are 864 missing: the shipped `ModelBackedDecisionClient` parser fails on
-         * every reply, which the report states as the finding it is.
+         * Three repeats over 288 cases: 432 met and 432 unmet calls per arm. Sonnet is from the live
+         * run of 2026-10-15. Haiku is from 2026-12-29: its first recording was 864 missing per arm,
+         * because the parser of the day failed on every reply (fixed by AMPR-463).
          */
         val HEADLINES: Map<String, Headline> = mapOf(
             "claude-sonnet-5.noul" to Headline(falseMet = 65, falseNotMet = 2, missing = 0, fittable = false),
             "claude-sonnet-5.choice" to Headline(falseMet = 47, falseNotMet = 10, missing = 0, fittable = false),
-            "claude-haiku-4-5.noul" to Headline(falseMet = 0, falseNotMet = 432, missing = 864, fittable = false),
-            "claude-haiku-4-5.choice" to Headline(falseMet = 0, falseNotMet = 432, missing = 864, fittable = false),
+            "claude-haiku-4-5.noul" to Headline(falseMet = 120, falseNotMet = 1, missing = 0, fittable = false),
+            "claude-haiku-4-5.choice" to Headline(falseMet = 91, falseNotMet = 0, missing = 0, fittable = false),
         )
     }
 }
