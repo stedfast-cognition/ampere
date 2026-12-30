@@ -83,8 +83,8 @@ data class RouteCostReport(
     private companion object {
         const val STEP_LABEL_WIDTH = 14
         const val PROVIDER_WIDTH = 12
-        const val COST_WIDTH = 8
-        const val DECIMALS = 4
+        const val COST_WIDTH = 10
+        const val DECIMALS = 6
     }
 }
 

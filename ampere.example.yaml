@@ -57,7 +57,6 @@ ai:
 #   gpt-6-sol, gpt-6-luna
 #   gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna
 #   gpt-5.5, gpt-5.4, gpt-5.4-mini
-#   gpt-5.1
 #   gpt-4.1, gpt-4.1-mini
 #   gpt-4o, gpt-4o-mini
 #
@@ -163,7 +162,9 @@ goal: "Build a user authentication system"
 #     rung: TWO                # ZERO, ONE, TWO, THREE, or FOUR
 #   gemini-3.6-flash:
 #     rung: THREE
-#     cost-per-watt: 0.009      # optional: USD per normalized Watt (1 Watt = 1000 tokens)
+#     cost-per-watt: 0.0025     # optional: USD per normalized Watt (1 Watt = 1000 tokens),
+#                               # compared with the bundled rates, which are list prices at 3 input
+#                               # tokens to 1 output: gemini-3.6-flash ships at 0.003
 #     capabilities: [TOOL_CALLING, LONG_CONTEXT]   # optional: replaces the model's capability set
 #
 # A model name not present in the bundled catalog fails the load (Result.failure)

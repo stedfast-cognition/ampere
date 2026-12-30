@@ -6,11 +6,13 @@ package link.socket.ampere.agents.domain.routing.capability
  * then by [ModelDescriptor.modelName] ascending as a stable, deterministic
  * tie-break.
  *
- * The rung comes before the name because every bundled model of a provider costs
- * the same here, so the name alone would pick among them, and a new or retired
- * model would move a floor's winner to any tier (AMPR-530). With it, a floor
- * resolves to the least capable model that clears it among those that cost the
- * same.
+ * The rung comes before the name because models of different tiers can cost the
+ * same, as `gemini-3.6-flash` and `gemini-3.8-flash` do. The name alone would then
+ * pick among them, and a new or retired model could move a floor's winner to any
+ * tier (AMPR-530). With it, a floor resolves to the least capable model that clears
+ * it among those that cost the same. A dearer model never wins for being less
+ * capable: a `FOUR` priced below every `THREE` wins a floor of `THREE`.
+ *
  * Shared by the relay and the dry-run cost report so both rank candidates
  * identically (AMPR-210).
  */

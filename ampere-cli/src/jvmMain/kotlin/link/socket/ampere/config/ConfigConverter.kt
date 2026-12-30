@@ -273,12 +273,11 @@ object ConfigConverter {
         "gpt-5.5" -> AIModel_OpenAI.GPT_5_5
         "gpt-5.4" -> AIModel_OpenAI.GPT_5_4
         "gpt-5.4-mini" -> AIModel_OpenAI.GPT_5_4_mini
-        "gpt-5.1" -> AIModel_OpenAI.GPT_5_1
         "gpt-4.1" -> AIModel_OpenAI.GPT_4_1
         "gpt-4.1-mini" -> AIModel_OpenAI.GPT_4_1_mini
         "gpt-4o" -> AIModel_OpenAI.GPT_4o
         "gpt-4o-mini" -> AIModel_OpenAI.GPT_4o_mini
-        else -> throw IllegalArgumentException("Unknown OpenAI model: $model. Supported: gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-5.1, gpt-4.1, gpt-4.1-mini, gpt-4o, gpt-4o-mini")
+        else -> throw IllegalArgumentException("Unknown OpenAI model: $model. Supported: gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4, gpt-5.4-mini, gpt-4.1, gpt-4.1-mini, gpt-4o, gpt-4o-mini")
     }
 
     private fun toGeminiModel(model: String): AIModel_Gemini = when (model.lowercase()) {

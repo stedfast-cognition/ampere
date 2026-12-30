@@ -87,6 +87,8 @@ class CurrentGenerationModelCatalogTest {
             "o3",
             // Shut down 2026-12-15.
             "gemini-4-argon",
+            // Shuts down 2027-04-01 (AMPR-553).
+            "gpt-5.1",
         )
         assertEquals(emptySet(), allModels.map { it.name }.toSet() intersect retired)
     }

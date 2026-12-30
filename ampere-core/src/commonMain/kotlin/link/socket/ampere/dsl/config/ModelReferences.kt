@@ -53,6 +53,9 @@ object GPT {
     val GPT5_5 = AIModel_OpenAI.GPT_5_5
     val GPT5_4 = AIModel_OpenAI.GPT_5_4
     val GPT5_4_mini = AIModel_OpenAI.GPT_5_4_mini
+
+    @Suppress("DEPRECATION")
+    @Deprecated("OpenAI shuts gpt-5.1 down on 2027-04-01; every call to it fails from then.", ReplaceWith("GPT6_Sol"))
     val GPT5_1 = AIModel_OpenAI.GPT_5_1
 
     @Suppress("DEPRECATION")

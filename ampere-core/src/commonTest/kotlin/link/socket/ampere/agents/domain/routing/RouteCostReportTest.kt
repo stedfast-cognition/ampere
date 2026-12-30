@@ -22,28 +22,27 @@ import link.socket.ampere.domain.arc.ArcRegistry
 class RouteCostReportTest {
 
     @Test
-    fun `default report routes every built-in Arc step to the cheapest provider`() = runTest {
+    fun `default report routes every built-in Arc step to the cheapest model`() = runTest {
         val report = RouteCostReporter(InMemoryModelDescriptorRegistry()).report()
 
         val builtInArcs = ArcRegistry.list()
         assertEquals(builtInArcs.size, report.arcs.size)
 
-        // With no requirement every model qualifies, so a Google model (cheapest
-        // in the default seed at 0.007 USD/W) wins every step. The runner-up is
-        // now another Google model — selection is model-granular, and every
-        // Google model shares the provider's rate.
+        // With no requirement every model qualifies, so the cheapest model in the
+        // default seed wins every step and the next cheapest, another provider's, is
+        // the runner-up: each model is ranked by its own rate.
         for (arc in report.arcs) {
             assertTrue(arc.steps.isNotEmpty())
             for (step in arc.steps) {
                 assertEquals(AIProvider_Google.id, step.chosenProvider)
-                assertEquals(0.007, step.estimatedWattCost, absoluteTolerance = 1e-9)
-                assertEquals(AIProvider_Google.id, step.runnerUpProvider)
+                assertEquals(0.000175, step.estimatedWattCost, absoluteTolerance = 1e-9)
+                assertEquals(AIProvider_Anthropic.id, step.runnerUpProvider)
             }
         }
 
         // Total is deterministic: cheapest rate × number of steps across all Arcs.
         val totalSteps = builtInArcs.sumOf { it.agents.size }
-        assertEquals(0.007 * totalSteps, report.totalWattCost, absoluteTolerance = 1e-9)
+        assertEquals(0.000175 * totalSteps, report.totalWattCost, absoluteTolerance = 1e-9)
     }
 
     @Test
@@ -134,6 +133,8 @@ class RouteCostReportTest {
         val rendered = report.render()
         assertTrue(rendered.contains("demo"))
         assertTrue(rendered.contains("google"))
+        // The bundled rates need the sixth decimal to show what a route saves.
+        assertTrue(rendered.contains("(saves 0.000025 vs anthropic)"), rendered)
         assertTrue(rendered.contains("All Arcs total"))
     }
 }

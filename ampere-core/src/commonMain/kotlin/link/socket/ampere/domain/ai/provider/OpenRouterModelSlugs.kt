@@ -34,7 +34,6 @@ object OpenRouterModelSlugs {
         "claude-opus-5-6" to "anthropic/claude-opus-5.6",
         "claude-sonnet-5-6" to "anthropic/claude-sonnet-5.6",
         // OpenAI
-        "gpt-5.1" to "openai/gpt-5.1",
         "gpt-5.4" to "openai/gpt-5.4",
         "gpt-5.4-mini" to "openai/gpt-5.4-mini",
         "gpt-5.5" to "openai/gpt-5.5",

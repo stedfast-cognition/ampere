@@ -586,7 +586,6 @@ ai:
 | `gpt-5.5` | Frontier reasoning |
 | `gpt-5.4` | Frontier reasoning (recommended) |
 | `gpt-5.4-mini` | Balanced |
-| `gpt-5.1` | High capability |
 | `gpt-4.1` | Reliable |
 | `gpt-4.1-mini` | Cost-effective |
 | `gpt-4o` | Optimized |

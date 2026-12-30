@@ -44,7 +44,7 @@ class CognitiveRelayCostTest {
     )
     private val openaiConfig = AIConfiguration_Default(
         provider = AIProvider_OpenAI,
-        model = AIModel_OpenAI.GPT_4_1,
+        model = AIModel_OpenAI.GPT_5_6_Terra,
     )
 
     // Requirement every bundled cloud provider satisfies, so price is the only
@@ -54,7 +54,7 @@ class CognitiveRelayCostTest {
         inputs = SupportedInputs.TEXT,
     )
 
-    // Default registry: Google (0.007) < OpenAI (0.014) < Anthropic (0.026).
+    // Default registry: Gemini 3.6 Flash (0.003) < Sonnet 5 (0.004) < GPT-5.6 Terra (0.0045).
     private fun defaultRelay(eventBus: EventSerialBus? = null) = CognitiveRelayImpl(
         initialConfig = RelayConfig(
             rules = listOf(
@@ -69,7 +69,7 @@ class CognitiveRelayCostTest {
     )
 
     @Test
-    fun `selects cheapest capable provider Google then OpenAI then Anthropic`() = runTest {
+    fun `selects the model with the lowest rate of its own whatever the rule order`() = runTest {
         val result = defaultRelay().resolveWithMetadata(
             context = RoutingContext(requirements = worldKnowledge),
             fallbackConfiguration = anthropicConfig,
@@ -161,9 +161,9 @@ class CognitiveRelayCostTest {
         assertEquals(
             mapOf<CapabilityRung, String?>(
                 CapabilityRung.ONE to "gemini-2.5-flash-lite",
-                CapabilityRung.TWO to "gemini-3.6-flash",
+                CapabilityRung.TWO to "claude-haiku-5-5",
                 CapabilityRung.THREE to "gemini-3.8-flash",
-                CapabilityRung.FOUR to "gemini-3.1-pro-preview",
+                CapabilityRung.FOUR to "gpt-6-sol",
             ),
             winners,
         )
@@ -270,10 +270,10 @@ class CognitiveRelayCostTest {
         val event = received.first() as RoutingEvent.RouteResolved
         assertEquals("Google", event.decision.providerName)
         assertEquals(3, event.candidateCount)
-        assertEquals(0.007, event.estimatedWattCost, absoluteTolerance = 1e-9)
-        assertEquals("OpenAI", event.runnerUpProvider)
-        assertEquals(0.014, event.runnerUpWattCost!!, absoluteTolerance = 1e-9)
-        assertEquals(0.007, event.savingsVsRunnerUp!!, absoluteTolerance = 1e-9)
+        assertEquals(0.003, event.estimatedWattCost, absoluteTolerance = 1e-9)
+        assertEquals("Anthropic", event.runnerUpProvider)
+        assertEquals(0.004, event.runnerUpWattCost!!, absoluteTolerance = 1e-9)
+        assertEquals(0.001, event.savingsVsRunnerUp!!, absoluteTolerance = 1e-9)
         // tier is now the chosen *model's* reasoning (Gemini 3.6 Flash = NORMAL),
         // not the provider-level HIGH the old provider-keyed descriptor reported.
         assertEquals(RelativeReasoning.NORMAL, event.tier)
