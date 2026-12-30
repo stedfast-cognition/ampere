@@ -80,11 +80,15 @@ sealed interface Task {
      *   model does not get to choose which model answers it.
      * @property dependsOn The ids of the steps of the same plan this one needs the
      *   output of (AMPR-450, AMPR-385 row H20). Taken from the planner's
+     *   `dependsOn`, the numbers of any earlier steps (AMPR-536), or from its
      *   `requiresPreviousStep`: true makes the step depend on the one immediately
      *   before it, and false or missing makes it depend on nothing. A hosted run
      *   reads it when a step fails — every step that depends on the failed one,
      *   directly or through another, is skipped and the independent steps still
-     *   run. Empty means independent, which is what every step was before.
+     *   run — and, under
+     *   [StepResults.Dependencies][link.socket.ampere.propel.StepResults.Dependencies],
+     *   when it dispatches the step, which is then handed these steps' results and no
+     *   others. Empty means independent, which is what every step was before.
      */
     @Serializable
     data class Step(

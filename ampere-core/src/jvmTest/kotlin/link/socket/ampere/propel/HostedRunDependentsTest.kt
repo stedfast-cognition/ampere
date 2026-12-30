@@ -4,6 +4,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -19,6 +20,9 @@ import link.socket.ampere.agents.domain.event.TaskEvent
 import link.socket.ampere.agents.domain.knowledge.KnowledgeRepositoryImpl
 import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepositoryImpl
 import link.socket.ampere.agents.domain.outcome.StepOutcome
+import link.socket.ampere.agents.domain.reasoning.Plan
+import link.socket.ampere.agents.domain.status.TaskStatus
+import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.events.InMemoryEventDoor
 import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.Tool
@@ -44,6 +48,9 @@ import link.socket.ampere.roster.SeatTool
  * through another skipped step — is `Skipped` with the failed step's id as its reason,
  * and every independent step still runs. LEARN records the outcome of a partial run and
  * stores no Knowledge from it.
+ *
+ * AMPR-536: a step can name several parents, and under [StepResults.Dependencies] it is
+ * handed their results and no others.
  *
  * Driven through the production wiring like [HostedRunHeldTest] — real doors onto one
  * store, a real `FunctionExecutor`, real phase services behind counting fakes.
@@ -255,6 +262,143 @@ class HostedRunDependentsTest {
         assertEquals(RunStatus.Failed, result.status, "nothing succeeded, so nothing is partial")
     }
 
+    @Test
+    fun `a step is skipped when any one of its parents failed`() = runBlocking<Unit> {
+        val host = seat(HOST_ID, HOST_ROLE) {
+            planJson(
+                step(FAILING_STEP, FAILING_TOOL, dependsOn = emptyList()),
+                step(INDEPENDENT_STEP, SEARCH_TOOL, dependsOn = emptyList()),
+                step(DEPENDENT_STEP, DRAFT_TOOL, dependsOn = listOf(1, 2)),
+            )
+        }
+
+        val run = openRun(host, seat(DOER_ID, DOER_ROLE) { "unused" })
+        val result = run.execute()
+        run.close()
+
+        val skipped = assertIs<StepOutcome.Skipped>(result.stepOutcomes[2])
+        assertEquals("depends on failed step ${result.stepOutcomes[0].id}", skipped.reason)
+        assertEquals(RunStatus.Partial, result.status)
+    }
+
+    @Test
+    fun `by default a step is handed every earlier result`() = runBlocking<Unit> {
+        assertEquals(StepResults.All, RunPolicy().stepResults)
+        val host = seat(HOST_ID, HOST_ROLE) { THREE_STEP_PLAN }
+
+        val run = openRun(host, seat(DOER_ID, DOER_ROLE) { "unused" })
+        run.execute()
+        run.close()
+
+        assertEquals(emptyList(), handedTo(SEARCH_TOOL))
+        assertEquals(listOf(INDEPENDENT_STEP), handedTo(DRAFT_TOOL))
+        assertEquals(listOf(INDEPENDENT_STEP, DEPENDENT_STEP), handedTo(SEND_TOOL))
+        assertTrue(planPrompts(host).none { "dependsOn" in it }, "and the planner is asked what it always was")
+    }
+
+    @Test
+    fun `under Dependencies a step is handed its parents' results and a step naming none is handed none`() =
+        runBlocking<Unit> {
+            val host = seat(HOST_ID, HOST_ROLE) { THREE_STEP_PLAN }
+
+            val run = openRun(host, seat(DOER_ID, DOER_ROLE) { "unused" }, DEPENDENCIES)
+            val result = run.execute()
+            run.close()
+
+            assertEquals(emptyList(), handedTo(DRAFT_TOOL), "it names no parent")
+            assertEquals(listOf(INDEPENDENT_STEP), handedTo(SEND_TOOL), "it names step 1, not the step before it")
+            assertEquals(3, result.stepOutcomes.size, "the run keeps every result")
+            assertTrue(planPrompts(host).all { "\"dependsOn\": [numbers of earlier steps]" in it })
+        }
+
+    @Test
+    fun `under Dependencies a step is handed every parent it names`() = runBlocking<Unit> {
+        val host = seat(HOST_ID, HOST_ROLE) {
+            planJson(
+                step(INDEPENDENT_STEP, SEARCH_TOOL, dependsOn = emptyList()),
+                step("Search again", SEARCH_TOOL, dependsOn = emptyList()),
+                step(DEPENDENT_STEP, DRAFT_TOOL, dependsOn = listOf(1)),
+                step(SEND_STEP, SEND_TOOL, dependsOn = listOf(1, 3)),
+            )
+        }
+
+        val run = openRun(host, seat(DOER_ID, DOER_ROLE) { "unused" }, DEPENDENCIES)
+        run.execute()
+        run.close()
+
+        assertEquals(listOf(INDEPENDENT_STEP, DEPENDENT_STEP), handedTo(SEND_TOOL))
+    }
+
+    @Test
+    fun `under Dependencies the next cycle's plan is still shown every result`() = runBlocking<Unit> {
+        val plans = ArrayDeque(
+            listOf(
+                THREE_STEP_PLAN,
+                planJson(step("Search once more", SEARCH_TOOL, dependsOn = emptyList())),
+            ),
+        )
+        val host = seat(HOST_ID, HOST_ROLE) { plans.removeFirst() }
+
+        val run = openRun(host, seat(DOER_ID, DOER_ROLE) { "unused" }, DEPENDENCIES.copy(cycles = 2))
+        val result = run.execute()
+        run.close()
+
+        val later = planPrompts(host)[1]
+        listOf(INDEPENDENT_STEP, DEPENDENT_STEP, SEND_STEP, "found it", "drafted", "sent").forEach {
+            assertContains(later, it)
+        }
+        assertEquals(4, result.stepOutcomes.size)
+        assertEquals(
+            emptyList(),
+            handedTo(SEARCH_TOOL),
+            "a later cycle's step is not handed the earlier cycle's results either",
+        )
+    }
+
+    @Test
+    fun `under Dependencies a parent the gate trimmed is absent and skips nothing`() = runBlocking<Unit> {
+        val host = seat(HOST_ID, HOST_ROLE) {
+            planJson(
+                step(FAILING_STEP, FAILING_TOOL, dependsOn = emptyList()),
+                step(INDEPENDENT_STEP, SEARCH_TOOL, dependsOn = emptyList()),
+                step(DEPENDENT_STEP, DRAFT_TOOL, dependsOn = listOf(1, 2)),
+            )
+        }
+        val trimsTheFirst = object : PlanGate {
+            override suspend fun review(plan: Plan): PlanDecision =
+                PlanDecision.Approved((plan as Plan.ForTask).copy(tasks = plan.tasks.drop(1)))
+        }
+
+        val run = openRun(
+            host,
+            seat(DOER_ID, DOER_ROLE) { "unused" },
+            DEPENDENCIES.copy(planGate = trimsTheFirst),
+        )
+        val result = run.execute()
+        run.close()
+
+        assertEquals(RunStatus.Succeeded, result.status)
+        assertEquals(listOf(INDEPENDENT_STEP), handedTo(DRAFT_TOOL))
+    }
+
+    @Test
+    fun `under Dependencies a code goal's steps cannot name a parent and are handed everything`() =
+        runBlocking<Unit> {
+            val host = seat(HOST_ID, HOST_ROLE) { THREE_STEP_PLAN }
+
+            val run = openRun(
+                host,
+                seat(DOER_ID, DOER_ROLE) { "unused" },
+                DEPENDENCIES,
+                goal = Task.CodeChange(id = GOAL_ID, status = TaskStatus.Pending, description = GOAL_TEXT),
+            )
+            run.execute()
+            run.close()
+
+            assertEquals(listOf(INDEPENDENT_STEP, DEPENDENT_STEP), handedTo(SEND_TOOL))
+            assertTrue(planPrompts(host).none { "dependsOn" in it }, "so the planner is not asked for them")
+        }
+
     // ========================================================================
     // Fixture
     // ========================================================================
@@ -281,7 +425,12 @@ class HostedRunDependentsTest {
         )
     }
 
-    private suspend fun openRun(host: Seat, doer: Seat): HostedRun =
+    private suspend fun openRun(
+        host: Seat,
+        doer: Seat,
+        policy: RunPolicy = RunPolicy(),
+        goal: Task = goal(GOAL_TEXT, id = GOAL_ID),
+    ): HostedRun =
         rosterRunHost(createEventApi = door::doorFor, agentScope = scope).open(
             roster = RosterConfig(
                 host = HOST_ROLE,
@@ -296,15 +445,23 @@ class HostedRunDependentsTest {
                 ),
             ),
             seats = mapOf(HOST_ROLE to host.descriptor, DOER_ROLE to doer.descriptor),
-            goal = goal(GOAL_TEXT, id = GOAL_ID),
+            goal = goal,
             tools = setOf<Tool<*>>(
                 failingTool(FAILING_TOOL, "the index is unreachable", dispatched.getValue(FAILING_TOOL)),
                 recordingTool(DRAFT_TOOL, "drafted", dispatched.getValue(DRAFT_TOOL)),
                 recordingTool(SEND_TOOL, "sent", dispatched.getValue(SEND_TOOL)),
                 recordingTool(SEARCH_TOOL, "found it", dispatched.getValue(SEARCH_TOOL)),
             ),
-            policy = RunPolicy(),
+            policy = policy,
         )
+
+    /** The descriptions of the steps whose results the last call to [tool] was handed, in order. */
+    private fun handedTo(tool: String): List<String> =
+        dispatched.getValue(tool).last().priorResults.map { it.stepDescription }
+
+    /** The host's PLAN prompts, in order. */
+    private fun planPrompts(host: Seat): List<String> =
+        host.transport.prompts.filter { "planning module" in it }
 
     /** One plan step on the doer seat, with its `requiresPreviousStep` set. */
     private fun step(description: String, tool: String, requiresPrevious: Boolean): String = buildString {
@@ -327,6 +484,16 @@ class HostedRunDependentsTest {
         DEFAULT_JSON.decodeFromString(Event.serializer(), row.payload)
 
     private companion object {
+        /** One plan step on the doer seat, naming the steps it needs by number. */
+        fun step(description: String, tool: String, dependsOn: List<Int>): String = buildString {
+            append("{")
+            append("\"description\": \"$description\", ")
+            append("\"toolToUse\": \"${SeatTool(DOER_ROLE, tool).id}\", ")
+            append("\"seat\": \"${DOER_ROLE.value}\", ")
+            append("\"dependsOn\": $dependsOn")
+            append("}")
+        }
+
         const val SDK_ID = "hosted-run-dependents-test-sdk"
         const val HOST_ID = "seat-host"
         const val DOER_ID = "seat-doer"
@@ -337,6 +504,7 @@ class HostedRunDependentsTest {
         const val FAILING_STEP = "Look up the thread"
         const val DEPENDENT_STEP = "Draft the reply"
         const val INDEPENDENT_STEP = "Search the archive"
+        const val SEND_STEP = "Send the draft"
         const val GOAL_TEXT = "Answer the thread"
         const val GOAL_ID = "goal-ampr-450"
 
@@ -346,6 +514,15 @@ class HostedRunDependentsTest {
         val AI_CONFIGURATION = AIConfiguration_Default(
             provider = AIProvider_Anthropic,
             model = AIModel_Claude.Sonnet_5,
+        )
+
+        val DEPENDENCIES = RunPolicy(stepResults = StepResults.Dependencies)
+
+        /** Step 2 names nothing and step 3 names step 1, skipping the one before it. */
+        val THREE_STEP_PLAN = planJson(
+            step(INDEPENDENT_STEP, SEARCH_TOOL, dependsOn = emptyList()),
+            step(DEPENDENT_STEP, DRAFT_TOOL, dependsOn = emptyList()),
+            step(SEND_STEP, SEND_TOOL, dependsOn = listOf(1)),
         )
     }
 }

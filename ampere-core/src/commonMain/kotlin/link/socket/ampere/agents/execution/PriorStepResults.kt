@@ -57,6 +57,9 @@ private const val MAX_RESULT_CHARS = 1200
 /** Truncation marker, long enough to be obvious in a prompt and in a test. */
 private const val TRUNCATION_MARKER = "… (truncated)"
 
+/** What stands between the head and the tail of a clipped result: the marker, on its own line. */
+private const val TRUNCATION_BREAK = "\n$TRUNCATION_MARKER\n"
+
 /** The line that opens a [dataBlock]. */
 internal const val DATA_BLOCK_BEGIN = "<<<BEGIN DATA>>>"
 
@@ -349,13 +352,35 @@ private fun renderPlan(plan: Plan): String =
         .ifBlank { "plan with no steps" }
 
 /**
- * [MAX_RESULT_CHARS] of this text, with [TRUNCATION_MARKER] appended when there was
- * more. Cut at the last line break inside the budget where there is one, so a
- * truncated file listing does not end mid-path.
+ * This text in at most [MAX_RESULT_CHARS], marker included: whole when it fits, otherwise
+ * its opening and its closing lines with [TRUNCATION_MARKER] on a line between them
+ * (AMPR-536).
+ *
+ * About two thirds of the budget is the head and one third the tail. The tail is kept
+ * because a reasoning step states its conclusion last, and a head-only clip dropped it.
+ * Each side is cut at a line break where that costs it less than half its budget, so a
+ * clipped file listing neither ends nor resumes mid-path; otherwise it is cut where the
+ * budget runs out.
  */
 private fun String.truncateForPrompt(): String {
     if (length <= MAX_RESULT_CHARS) return this
-    val head = substring(0, MAX_RESULT_CHARS)
-    val cut = head.lastIndexOf('\n').takeIf { it > MAX_RESULT_CHARS / 2 } ?: MAX_RESULT_CHARS
-    return head.substring(0, cut).trimEnd() + "\n$TRUNCATION_MARKER"
+    // Trailing blank lines would otherwise be what the tail shows.
+    val text = trimEnd()
+    if (text.length <= MAX_RESULT_CHARS) return text
+
+    val budget = MAX_RESULT_CHARS - TRUNCATION_BREAK.length
+    val headBudget = budget * 2 / 3
+    val tailBudget = budget - headBudget
+
+    val headEnd = text.lastIndexOf('\n', startIndex = headBudget)
+        .takeIf { it > headBudget / 2 }
+        ?: headBudget
+    val tailFrom = text.length - tailBudget
+    // From the character before the tail, so a tail that already starts a line is kept whole.
+    val tailStart = text.indexOf('\n', startIndex = tailFrom - 1)
+        .takeIf { it in 0 until tailFrom + tailBudget / 2 }
+        ?.plus(1)
+        ?: tailFrom
+
+    return text.substring(0, headEnd).trimEnd() + TRUNCATION_BREAK + text.substring(tailStart).trimStart('\n')
 }

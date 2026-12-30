@@ -206,6 +206,40 @@ class PriorStepResultsTest {
     }
 
     @Test
+    fun `a clipped result keeps its opening and closing lines with the marker between`() {
+        val report = (1..200).joinToString("\n") { "finding $it of the reading" } + "\nConclusion: ship it\n\n"
+
+        val clipped = clippedDetail(report)
+
+        assertTrue(clipped.length <= 1_200, "inside the cap, marker included: ${clipped.length}")
+        val lines = clipped.lines()
+        assertEquals("finding 1 of the reading", lines.first())
+        assertEquals("Conclusion: ship it", lines.last(), "the last thing said, not the blank lines after it")
+        val marker = lines.indexOf("… (truncated)")
+        assertTrue(marker > 0, "the marker is on its own line: $clipped")
+        assertTrue(lines.minus("… (truncated)").all { it in report.lines() }, "both sides are cut at a line break")
+        val head = lines.take(marker).sumOf { it.length + 1 }
+        val tail = lines.drop(marker + 1).sumOf { it.length + 1 }
+        assertTrue(head in (tail * 3 / 2)..(tail * 5 / 2), "about two thirds head: $head to $tail")
+    }
+
+    @Test
+    fun `a long result with no line break still keeps both ends inside the cap`() {
+        val clipped = clippedDetail("START" + "x".repeat(5_000) + "END")
+
+        assertTrue(clipped.length <= 1_200, "inside the cap: ${clipped.length}")
+        assertTrue(clipped.length > 1_190, "and the whole of the cap is used: ${clipped.length}")
+        assertTrue(clipped.startsWith("START") && clipped.endsWith("END"), clipped)
+    }
+
+    @Test
+    fun `a result exactly at the cap is not clipped`() {
+        val exact = "y".repeat(1_200)
+
+        assertEquals(exact, clippedDetail(exact))
+    }
+
+    @Test
     fun `a tool message is the result a later step reads`() {
         val outcome = ExecutionOutcome.NoChanges.Success(
             executorId = "executor",
@@ -285,6 +319,14 @@ class PriorStepResultsTest {
 
         assertEquals("changed files: src/Thing.kt, src/Caller.kt", outcome.describeResult())
     }
+
+    /** [details] as the section renders it: the entry's lines, without their indent. */
+    private fun clippedDetail(details: String): String =
+        priorResultsSection(listOf(success("read the sources", details)))
+            .substringAfter("[succeeded] read the sources\n")
+            .substringBefore("\n$DATA_BLOCK_END")
+            .lines()
+            .joinToString("\n") { it.removePrefix("   ") }
 
     private fun codeChanged(validation: ExecutionResult) = ExecutionOutcome.CodeChanged.Success(
         executorId = "opencode",

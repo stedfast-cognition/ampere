@@ -1,10 +1,12 @@
 package link.socket.ampere.agents.domain.reasoning
 
 import co.touchlab.kermit.Logger
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import link.socket.ampere.agents.config.OutputBudgets
@@ -123,6 +125,12 @@ class PlanGenerator(
      *   available.", which would contradict the system message. False, the default, is every
      *   caller whose active prompt has no recalled section, and leaves the prompt
      *   byte-identical. A [customPromptBuilder] is handed [relevantKnowledge] either way.
+     * @param namesDependencies Whether the plan is asked which earlier steps each step needs
+     *   (AMPR-536). True swaps the schema's `requiresPreviousStep` for a `dependsOn` array of
+     *   step numbers, so a step can name several, and tells the planner that a step is shown
+     *   only the results it names. For a caller that hands steps their results that way: a
+     *   hosted run under `StepResults.Dependencies`. False, the default, leaves the prompt
+     *   byte-identical. The parser reads either key whatever this says.
      * @return A Plan containing sequential steps to accomplish the goal, or one with no steps
      *   and a [Plan.refusal] when the transport refused the planning call for good (AMPR-520)
      */
@@ -140,6 +148,7 @@ class PlanGenerator(
         cycle: Int = 1,
         observed: String? = null,
         recallInActivePrompt: Boolean = false,
+        namesDependencies: Boolean = false,
     ): Plan {
         // Handle blank task
         if (task is Task.Blank) {
@@ -160,6 +169,7 @@ class PlanGenerator(
                 seats = seats,
                 priorResults = priorResults,
                 observed = observed,
+                namesDependencies = namesDependencies,
             )
 
         return try {
@@ -275,6 +285,10 @@ class PlanGenerator(
      * only when [observed] is non-null: what OBSERVE saw move in the world, rendered by
      * `observedSection` inside the same kind of data block. Null appends nothing, so every
      * prompt rendered before the block existed is byte-identical.
+     *
+     * With [namesDependencies] the schema asks for `dependsOn` and a paragraph before it says
+     * what the numbers count and what naming a step buys (AMPR-536). Without it neither is
+     * rendered.
      */
     private fun buildPlanningPrompt(
         taskDescription: String,
@@ -285,6 +299,7 @@ class PlanGenerator(
         seats: List<PlanSeat>,
         priorResults: List<StepOutcome>,
         observed: String?,
+        namesDependencies: Boolean,
     ): String = buildString {
         appendLine("You are the planning module of an autonomous $agentRole agent.")
         appendLine("Your task is to create a concrete, executable plan to accomplish the given task.")
@@ -340,10 +355,43 @@ class PlanGenerator(
                 "A plan you can execute with the tools and context above sets it to false.",
         )
         appendLine()
+        if (namesDependencies) {
+            appendDependencyRule(laterCycle = priorResults.isNotEmpty())
+        }
         appendLine("Format your response as a JSON object:")
-        appendLine(responseSchema(seats = seats, availableTools = availableTools))
+        appendLine(
+            responseSchema(
+                seats = seats,
+                availableTools = availableTools,
+                namesDependencies = namesDependencies,
+            ),
+        )
         appendLine()
         appendLine("Respond ONLY with the JSON object, no other text.")
+    }
+
+    /**
+     * What `dependsOn` means, for a planner asked to fill it (AMPR-536).
+     *
+     * The planner has to be told that an unnamed result is not shown, because nothing else
+     * in the prompt says so and a step planned without it runs blind. On a [laterCycle] the
+     * "work already done" block numbers its entries too, and none of them can be named here,
+     * so the rule says which list the numbers count and where that work has to go instead.
+     */
+    private fun StringBuilder.appendDependencyRule(laterCycle: Boolean) {
+        appendLine(
+            "The steps of this plan are numbered from 1, in the order you list them. " +
+                "In `dependsOn`, list the number of every earlier step whose result this step needs. " +
+                "A step is shown the results of the steps it lists and no others, so list each one " +
+                "it needs, not only the latest. Use [] for a step that needs none.",
+        )
+        if (laterCycle) {
+            appendLine(
+                "Work already done is not a step of this plan and cannot be listed. " +
+                    "Put whatever a step needs from it in that step's description.",
+            )
+        }
+        appendLine()
     }
 
     /**
@@ -425,11 +473,13 @@ class PlanGenerator(
     /**
      * The response shape, with the `seat` and `arguments` keys present only when
      * something would read them back — a plan with no seats parses no seat, and
-     * a toolset with no schemas parses no arguments.
+     * a toolset with no schemas parses no arguments. Exactly one dependency key is
+     * asked for: `dependsOn` when [namesDependencies], `requiresPreviousStep` otherwise.
      */
     private fun responseSchema(
         seats: List<PlanSeat>,
         availableTools: Set<Tool<*>>,
+        namesDependencies: Boolean,
     ): String {
         val stepKeys = buildList {
             add("\"description\": \"what this step accomplishes\"")
@@ -440,7 +490,11 @@ class PlanGenerator(
             if (availableTools.any { it.declaredArgumentSchema() != null }) {
                 add("\"arguments\": { \"<field>\": \"<value>\" }")
             }
-            add("\"requiresPreviousStep\": true/false")
+            if (namesDependencies) {
+                add("\"dependsOn\": [numbers of earlier steps]")
+            } else {
+                add("\"requiresPreviousStep\": true/false")
+            }
         }
         return buildString {
             appendLine("{")
@@ -530,9 +584,16 @@ class PlanGenerator(
     }
 
     /**
-     * The steps this one depends on, read from its `requiresPreviousStep` (AMPR-450).
+     * The steps this one depends on, read from its `dependsOn` (AMPR-536) or its
+     * `requiresPreviousStep` (AMPR-450).
      *
-     * `true` is a dependency on the step immediately before — by that step's id, built
+     * Either key is read on every plan, whichever the prompt asked for. A `dependsOn` array
+     * wins, an empty one included: each number in it names a step of this plan counting from
+     * 1, and anything that does not name an *earlier* step — the step itself, a later one,
+     * zero, text — is dropped, so a dependency always points backwards. A `dependsOn` that is
+     * not an array is no answer, and the other key is read.
+     *
+     * For `requiresPreviousStep`, `true` is a dependency on the step immediately before — by that step's id, built
      * the same way, so the id it names is one the plan holds. `false`, a missing key,
      * or anything that is not a boolean is no dependency, and so is `true` on the first
      * step, which has nothing before it. The prompt asked for this key on every plan
@@ -542,6 +603,13 @@ class PlanGenerator(
      * [index] counts from 0, as the steps array does.
      */
     private fun JsonObject.dependsOn(index: Int, taskId: String, cycle: Int): List<String> {
+        (this["dependsOn"] as? JsonArray)?.let { named ->
+            return named
+                .mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+                .filter { it in 1..index }
+                .distinct()
+                .map { stepId(index = it, taskId = taskId, cycle = cycle) }
+        }
         val requiresPrevious = LLMResponseParser.getBoolean(this, "requiresPreviousStep", false)
         return if (requiresPrevious && index > 0) {
             listOf(stepId(index = index, taskId = taskId, cycle = cycle))
