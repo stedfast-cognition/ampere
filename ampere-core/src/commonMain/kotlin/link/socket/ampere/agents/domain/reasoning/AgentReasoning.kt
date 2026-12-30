@@ -42,6 +42,7 @@ import link.socket.ampere.llm.decide.typeName
 import link.socket.ampere.llm.decide.version
 import link.socket.ampere.plug.PlugManifest
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.roster.RoleConfig
 
 /**
  * Unified reasoning facade that composes all cognitive services.
@@ -87,7 +88,7 @@ class AgentReasoning private constructor(
     private val activePromptProvider: (() -> String?)? = null,
     private val runId: RunId? = null,
     private val activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
-    private val seat: String? = null,
+    private val seat: RoleConfig? = null,
 ) {
     private val llmService: AgentLLMService? = config?.let {
         AgentLLMService(
@@ -537,7 +538,7 @@ class AgentReasoning private constructor(
                         usage = response.usage,
                         causedBy = causedBy,
                         cognitivePhase = phase,
-                        seat = seat,
+                        seat = seat?.id?.value,
                     ),
                     causedBy = causedBy,
                     runId = runId,
@@ -582,8 +583,9 @@ class AgentReasoning private constructor(
          * [AgentLLMService] takes the live system prompt in; pass at most one. Only the
          * second carries the boundary a caching transport needs (AMPR-525).
          *
-         * [seat] is the hosted run's seat this unit reasons for, named on every model call
-         * and judgment it records (AMPR-543); null for an agent that fills no seat.
+         * [seat] is the hosted run's seat this unit reasons for: named on every model call
+         * and judgment it records (AMPR-543), and what every model call routes as (AMPR-545).
+         * Null for an agent that fills no seat.
          */
         fun create(
             config: AgentConfiguration,
@@ -592,7 +594,7 @@ class AgentReasoning private constructor(
             activePromptProvider: (() -> String?)? = null,
             runId: RunId? = null,
             activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
-            seat: String? = null,
+            seat: RoleConfig? = null,
             configure: ReasoningSettingsBuilder.() -> Unit,
         ): AgentReasoning {
             val builder = ReasoningSettingsBuilder(actorId)

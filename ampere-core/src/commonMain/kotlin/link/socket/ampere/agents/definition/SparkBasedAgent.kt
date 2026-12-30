@@ -69,6 +69,7 @@ import link.socket.ampere.plug.PlugManifest
 import link.socket.ampere.plug.permission.UserGrants
 import link.socket.ampere.propel.Breaker
 import link.socket.ampere.propel.dispatchPlanStep
+import link.socket.ampere.roster.RoleConfig
 import link.socket.ampere.util.ioDispatcher
 import link.socket.ampere.util.runBlockingCompat
 
@@ -236,13 +237,15 @@ open class SparkBasedAgent<S : AgentState>(
     @Transient
     private val _outcomeRepository: OutcomeMemoryRepository? = null,
     /**
-     * The seat of a hosted run this agent fills: the roster's `RoleId.value` (AMPR-543).
-     * Threaded into [AgentReasoning], which names it on every model call and judgment the
-     * agent records, so a run's cost can be read per seat. Null, the default, for an agent
-     * that fills no seat; its events are then stored as they were before the field existed.
+     * The seat of a hosted run this agent fills, as its roster declares it. Threaded into
+     * [AgentReasoning], which names its id on every model call and judgment the agent
+     * records, so a run's cost can be read per seat (AMPR-543), and routes every model call
+     * as the seat: its declared model and effort, under its id as the routing role
+     * (AMPR-545). No prompt reads it. Null, the default, for an agent that fills no seat,
+     * which records and routes as it did before the field existed.
      */
     @Transient
-    private val _seat: String? = null,
+    private val _seat: RoleConfig? = null,
 ) : ObservableAgent<S>(_eventApi, _observabilityScope) {
 
     @Transient

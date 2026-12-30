@@ -48,11 +48,15 @@ import link.socket.ampere.roster.RoleId
  *   instructions when its host can resolve them (`rosterRunHost(prompts = …)`, AMPR-552),
  *   and when it cannot the prompt is exactly what [sparks] build.
  * @property aiConfiguration The provider and model this seat's calls default to. A
- *   [cognitiveRelay] overrides it per call; the seat's
- *   [RoleConfig.execution][link.socket.ampere.roster.RoleConfig.execution] reaches
- *   the relay as routing tags (`withSeat`), not as a rule of its own.
+ *   [cognitiveRelay] overrides it per call. The model in the seat's
+ *   [RoleConfig.execution][link.socket.ampere.roster.RoleConfig.execution] does not: it
+ *   is on every call as a routing tag, and moves a call only when a rule of that relay
+ *   names the tag. Its effort needs no rule, and reaches this model if the model takes
+ *   one (AMPR-545).
  * @property cognitiveRelay Capability- and cost-aware routing for this seat's calls
- *   (AMPR-219). Null keeps [aiConfiguration] as the static answer.
+ *   (AMPR-219). Null keeps [aiConfiguration] as the static answer. Each call carries
+ *   [role]'s id as its `agentRole`, so a `RoutingRule.ByRole` can name the seat
+ *   (AMPR-545).
  * @property upstreamLlmClient Where this seat's model calls go. **Required, never
  *   defaulted** (AMPR-236): a transport is opted into, so a seat with nowhere to send
  *   a call says so at construction rather than egressing to a provider by accident.

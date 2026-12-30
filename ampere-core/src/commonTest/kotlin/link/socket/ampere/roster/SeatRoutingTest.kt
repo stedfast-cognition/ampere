@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import link.socket.ampere.agents.config.AgentConfiguration
@@ -15,11 +16,13 @@ import link.socket.ampere.agents.domain.routing.ExecutionTags
 import link.socket.ampere.agents.domain.routing.RelayConfig
 import link.socket.ampere.agents.domain.routing.RoutingContext
 import link.socket.ampere.agents.domain.routing.RoutingRule
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
 import link.socket.ampere.agents.domain.task.EffortLevel
 import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.domain.agent.bundled.AgentDefinition
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
+import link.socket.ampere.domain.ai.model.AIModelFeatures.RelativeReasoning
 import link.socket.ampere.domain.ai.model.AIModel_Claude
 import link.socket.ampere.domain.ai.model.AIModel_OpenAI
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
@@ -28,7 +31,8 @@ import link.socket.ampere.llm.UpstreamLlmClient
 
 /**
  * AMPR-413: a seat's [ExecutionAssignment] reaches the relay as tags on the
- * [RoutingContext] of calls made as that seat, and of no other seat's.
+ * [RoutingContext] of calls made as that seat, and of no other seat's. AMPR-545: a service
+ * built for a seat puts it there itself.
  */
 class SeatRoutingTest {
 
@@ -89,6 +93,67 @@ class SeatRoutingTest {
     }
 
     @Test
+    fun `a declared effort is the reasoning level of a call that asked for none`() {
+        val levels = EffortLevel.entries.associateWith { effort ->
+            RoutingContext().withSeat(clerk.copy(execution = ExecutionAssignment(effort = effort))).preferredReasoning
+        }
+
+        assertEquals<Map<EffortLevel, RelativeReasoning?>>(
+            mapOf(
+                EffortLevel.LOW to RelativeReasoning.LOW,
+                EffortLevel.MEDIUM to RelativeReasoning.NORMAL,
+                EffortLevel.HIGH to RelativeReasoning.HIGH,
+            ),
+            levels,
+        )
+    }
+
+    @Test
+    fun `a call that asked for a reasoning level keeps it`() {
+        val call = RoutingContext(preferredReasoning = RelativeReasoning.LOW)
+
+        assertEquals(RelativeReasoning.LOW, call.withSeat(scout).preferredReasoning)
+    }
+
+    @Test
+    fun `a seat that declares only a model asks for no reasoning level`() {
+        val modelOnly = clerk.copy(execution = ExecutionAssignment(model = bigModel))
+
+        assertNull(RoutingContext().withSeat(modelOnly).preferredReasoning)
+    }
+
+    @Test
+    fun `a service built for a seat routes a call made with no context as that seat`() = runTest {
+        val context = assertNotNull(contextSeenByTheRelayFrom(seat = scout, routingContext = null))
+
+        assertEquals(RoutingContext(agentRole = "scout").withSeat(scout), context)
+    }
+
+    @Test
+    fun `a service built for a seat keeps the agent's rung floor and the call's own facts`() = runTest {
+        val context = assertNotNull(
+            contextSeenByTheRelayFrom(
+                seat = scout,
+                routingContext = RoutingContext(phase = CognitivePhase.PLAN, agentRole = "an affinity"),
+                minimumRung = CapabilityRung.THREE,
+            ),
+        )
+
+        assertEquals(CapabilityRung.THREE, context.requirements?.minRung)
+        assertEquals(CognitivePhase.PLAN, context.phase)
+        assertEquals("scout", context.agentRole)
+        assertTrue(ExecutionTags.model(bigModel) in context.tags)
+    }
+
+    @Test
+    fun `a service built for no seat leaves the context alone`() = runTest {
+        val call = RoutingContext(phase = CognitivePhase.PLAN, agentRole = "an affinity")
+
+        assertEquals(call, contextSeenByTheRelayFrom(seat = null, routingContext = call))
+        assertNull(contextSeenByTheRelayFrom(seat = null, routingContext = null), "no context asks no relay")
+    }
+
+    @Test
     fun `the relay routes a seat's call by its model tag and another seat's by the fallback`() = runTest {
         val relay = CognitiveRelayImpl(
             initialConfig = RelayConfig(
@@ -115,7 +180,15 @@ class SeatRoutingTest {
     }
 
     /** What the relay was handed for a call made as [seat], or null if it was never asked. */
-    private suspend fun tagsSeenByTheRelayFor(seat: RoleConfig): Set<String>? {
+    private suspend fun tagsSeenByTheRelayFor(seat: RoleConfig): Set<String>? =
+        contextSeenByTheRelayFrom(seat = null, routingContext = RoutingContext().withSeat(seat))?.tags
+
+    /** What the relay was handed by a service built for [seat], or null if it was never asked. */
+    private suspend fun contextSeenByTheRelayFrom(
+        seat: RoleConfig?,
+        routingContext: RoutingContext?,
+        minimumRung: CapabilityRung? = null,
+    ): RoutingContext? {
         val relay = CapturingRelay()
         val service = AgentLLMService(
             agentConfiguration = AgentConfiguration(
@@ -123,20 +196,22 @@ class SeatRoutingTest {
                     name = "seat-routing-test",
                     description = "AMPR-413 seat routing test agent",
                     prompt = "You are a test agent.",
+                    minimumRung = minimumRung,
                 ),
                 aiConfiguration = fallbackConfiguration,
                 cognitiveRelay = relay,
                 upstreamLlmClient = UnreachableUpstream,
             ),
+            seat = seat,
         )
 
         try {
-            service.call(prompt = "do the thing", routingContext = RoutingContext().withSeat(seat))
+            service.call(prompt = "do the thing", routingContext = routingContext)
         } catch (_: Throwable) {
             // The transport is unreachable on purpose; by the time it throws, the relay
             // has already been asked, which is what this test reads.
         }
-        return relay.captured?.tags
+        return relay.captured
     }
 
     private class CapturingRelay : CognitiveRelay {

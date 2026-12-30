@@ -33,8 +33,11 @@ import link.socket.ampere.agents.execution.tools.ToolId
  *   and can only run reasoning steps.
  * @property execution How this seat's steps should be run — model and effort
  *   (AMPR-369). Stamped onto the step's `execution` for every step assigned here,
- *   so the run records the tier a step was meant to run at even where nothing
- *   honours it yet. Null declares no preference and the runner's default applies.
+ *   so the plan records the tier each step was meant to run at. It is a record: a
+ *   hosted run routes a step's calls on its seat's own
+ *   [RoleConfig.execution][link.socket.ampere.roster.RoleConfig.execution]
+ *   (AMPR-545), never on the step's copy. Null declares no preference and the
+ *   runner's default applies.
  */
 @Serializable
 data class PlanSeat(
