@@ -53,6 +53,9 @@ import link.socket.ampere.agents.execution.tools.ToolId
  * @property shell Whether the harness may run shell commands. [HarnessShell.Deny] by default.
  * @property cancelGraceSeconds [HarnessPolicy.cancelGrace], in seconds.
  * @property promptTimeoutSeconds [HarnessPolicy.promptTimeout], in seconds; absent is no limit.
+ * @property allowUnreportedSpend [HarnessPolicy.allowUnreportedSpend]. A [HarnessKind.Acp] entry
+ *   is never taken to report its usage, so a hosted run with a token quota refuses its steps
+ *   unless this is true.
  * @property tools The tool ids routed to this harness: bare (`harness_code_change`) or one
  *   seat's (`scout/harness_code_change`). `harness_code_change` and `harness_investigate` by
  *   default. No two harnesses may bind the same id.
@@ -76,6 +79,8 @@ data class HarnessConfig(
     val tools: List<ToolId> = listOf(HARNESS_CODE_CHANGE_TOOL_ID, HARNESS_INVESTIGATE_TOOL_ID),
     val environment: Map<String, String> = emptyMap(),
     val model: String? = null,
+    @SerialName("allow-unreported-spend")
+    val allowUnreportedSpend: Boolean = false,
 ) {
 
     /** The id this harness is recorded under; null only for an unkeyed [HarnessKind.Acp] entry. */
@@ -89,7 +94,7 @@ data class HarnessConfig(
     val resolvedBinary: String?
         get() = binary ?: if (kind == HarnessKind.OpenCode) OPENCODE_DEFAULT_BINARY else null
 
-    /** [shell], [cancelGraceSeconds] and [promptTimeoutSeconds] as the executor's policy. */
+    /** [shell], the two time limits and [allowUnreportedSpend] as the executor's policy. */
     val policy: HarnessPolicy
         get() = HarnessPolicy(
             shell = when (shell) {
@@ -98,6 +103,7 @@ data class HarnessConfig(
             },
             cancelGrace = cancelGraceSeconds.seconds,
             promptTimeout = promptTimeoutSeconds?.seconds,
+            allowUnreportedSpend = allowUnreportedSpend,
         )
 
     /** What is wrong with this entry on its own, one message per problem; empty when nothing is. */

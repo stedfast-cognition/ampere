@@ -19,12 +19,17 @@ import kotlin.time.Duration.Companion.seconds
  *   timeout. Null — the default — is no limit: a harness working a real step may need
  *   minutes, and a run's own wall-clock quota is the Breaker's to enforce.
  * @property startTimeout How long a freshly spawned agent gets to answer `initialize`.
+ * @property allowUnreportedSpend Whether a harness that does not report its token usage may
+ *   run a step while a token quota is set (AMPR-562). False by default: the quota cannot see
+ *   that spend, so the step is refused. Set it when the quota is only meant for in-process
+ *   calls, or the harness is on a flat-rate plan. What the harness spends then stays uncounted.
  */
 data class HarnessPolicy(
     val shell: ShellAccess = ShellAccess.Deny,
     val cancelGrace: Duration = 5.seconds,
     val promptTimeout: Duration? = null,
     val startTimeout: Duration = 30.seconds,
+    val allowUnreportedSpend: Boolean = false,
 ) {
 
     enum class ShellAccess {

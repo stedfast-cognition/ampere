@@ -16,9 +16,11 @@ import link.socket.ampere.agents.domain.task.TaskId
 import link.socket.ampere.agents.events.DecodedRows
 import link.socket.ampere.agents.events.StoredEvent
 import link.socket.ampere.agents.events.api.AgentEventApi
+import link.socket.ampere.agents.execution.executor.Executor
 import link.socket.ampere.agents.execution.executor.RoutedExecutor
 import link.socket.ampere.agents.execution.permissionDeniedMessage
 import link.socket.ampere.agents.execution.publishPermissionDenied
+import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.field.Admission
 import link.socket.ampere.field.Hardness
@@ -95,6 +97,8 @@ import link.socket.ampere.trace.RunUsage
  * @param clock What "now" is for a `Rule.Quota.Time` and a `Rule.Window` — by default
  *   [eventApi]'s own clock, the one that stamped the `recorded_at` the run's elapsed time is
  *   measured from (F29).
+ * @param executor What performs this agent's tools, asked only whether a tool's spend would be
+ *   missing from the record (AMPR-562). Null refuses nothing on that account.
  */
 class Breaker(
     private val userGrants: suspend (PlugManifest) -> UserGrants,
@@ -104,6 +108,7 @@ class Breaker(
     private val runEvents: (suspend (RunId) -> Result<DecodedRows<StoredEvent>>)? =
         eventApi?.let { api -> api::getRunEvents },
     private val clock: Clock = eventApi?.clock ?: Clock.System,
+    private val executor: Executor? = null,
 ) {
 
     /**
@@ -227,7 +232,7 @@ class Breaker(
             ),
             rule = rule,
         )
-        is Rule.Quota -> evaluateQuota(rule, record, inFlight)
+        is Rule.Quota -> evaluateQuota(tool, rule, record, inFlight)
         is Rule.Transition -> throw UnsupportedOperationException(
             "a plan step proposes no status change for a Transition to check; " +
                 "a status change is admitted with Breaker.admitTransition",
@@ -250,7 +255,8 @@ class Breaker(
      *   [RunUsage.of] adds them up (AMPR-544) — the fold behind `RunResult.usage`, so a quota
      *   and the run's own account of its cost cannot disagree. Every model call and every
      *   decision call is in it once. A count or a cost missing from a call's record adds
-     *   nothing. A rule that names a seat counts that seat's calls alone.
+     *   nothing. A rule that names a seat counts that seat's calls alone. A token quota also
+     *   refuses a [tool] whose executor would not report its spend (AMPR-562).
      * - Time: from the first event's `recorded_at` to [clock]. A run with nothing on the
      *   record yet has spent no time.
      * - Count: every `PlanStepCompleted`, when the label is [RunQuotas.STEPS], plus every
@@ -258,6 +264,7 @@ class Breaker(
      *   record to count.
      */
     private suspend fun evaluateQuota(
+        tool: Tool<*>?,
         rule: Rule.Quota,
         record: RunRecordRead,
         inFlight: Set<TaskId>,
@@ -271,7 +278,7 @@ class Breaker(
                         "against a limit of ${rule.limit}",
                 )
             } else {
-                null
+                unreportedSpend(tool, rule)
             }
         }
         is Rule.Quota.Cost -> {
@@ -315,6 +322,22 @@ class Breaker(
                 null
             }
         }
+    }
+
+    /**
+     * The breach of a token quota by a step it could not count (AMPR-562): [tool] is performed
+     * by a harness that does not report its tokens. Null for every other tool, and for a step
+     * with none, which is how a run asks whether the quota itself is reached.
+     */
+    private fun unreportedSpend(tool: Tool<*>?, rule: Rule.Quota.Tokens): Breach? {
+        val performer = executor ?: return null
+        // An MCP tool is dispatched by the engine's own arm, never by this executor.
+        if (tool !is FunctionTool<*> || !performer.hidesSpend(tool)) return null
+        return Breach(
+            "token quota cannot be kept: '${performer.performerFor(tool)}' does not report the tokens it " +
+                "spends, and ${spender(rule.seat)} has a limit of ${rule.limit}; " +
+                "HarnessPolicy.allowUnreportedSpend lets it run uncounted",
+        )
     }
 
     /** What the calls of [seat] cost, or of the whole run when it is null. */

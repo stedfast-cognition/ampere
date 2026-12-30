@@ -22,7 +22,8 @@ import link.socket.ampere.domain.ai.provider.ProviderId
  * Two kinds of call are counted. Every `ProviderCallCompletedEvent` is a model call, a failed
  * one included. A decision-endpoint call leaves no such event; its usage is on the
  * `JudgmentRecorded` rows it produced, which repeat it once per judgment, so it is read once
- * per `callId`. A coding harness's turn reports no usage and is not counted.
+ * per `callId`. A coding harness's turn is one model call here, however many it made, with the
+ * tokens and cost the harness reported (AMPR-562); one that reported nothing is not counted.
  *
  * @property byAgent One row per agent and the seat it filled, in the order each first called.
  * @property byPhase One row per phase, in PROPEL order, calls that named no phase last.
@@ -130,7 +131,7 @@ data class RunUsage(
  *
  * A count a transport did not report adds nothing, so a zero is "none reported".
  *
- * @property modelCalls Completed provider calls, failed ones included.
+ * @property modelCalls Completed provider calls, failed ones included. A harness turn is one.
  * @property decisionCalls Calls of the Decide kind, once each however many questions they asked.
  *   One a model answered (`ModelBackedDecisionClient`) is also in [modelCalls], once per
  *   question, and its tokens, USD and latency are counted there alone.

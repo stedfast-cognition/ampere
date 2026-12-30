@@ -71,6 +71,21 @@ class PlaybackRelayTest {
         assertEquals("m1", calls[0].modelId)
     }
 
+    @Test
+    fun `modelCalls leaves out a harness turn and its start pairs with the relay's own call`() {
+        // AMPR-562: a harness's turn is on the record as a completion the relay never routed.
+        val trace = traceOf(
+            startedCall(model = "m1", reason = "r1", ts = 1),
+            completedCall(model = "m1", ts = 2).copy(executorId = "opencode", invocationId = "invocation-1"),
+            completedCall(model = "m1", ts = 3),
+        )
+
+        val call = trace.modelCalls().single()
+
+        assertNull(call.completed.executorId)
+        assertEquals("r1", call.routingReason)
+    }
+
     // endregion
 
     // region — task 2.2: ordered replay, zero Watts

@@ -63,4 +63,15 @@ sealed interface Executor {
      * performer (AMPR-443) rather than the router in front of it.
      */
     fun performerFor(tool: Tool<*>): ExecutorId = id
+
+    /**
+     * Whether running [tool] here may spend model tokens that never reach the run's record
+     * (AMPR-562). The Breaker refuses such a step under a token quota, which could not see the
+     * spend.
+     *
+     * False by default: an in-process tool makes its model calls through the agent, where each
+     * is recorded. [AcpCodeExecutor] answers true for a harness that does not report its usage,
+     * and [RoutedExecutor] answers for the executor it routes to.
+     */
+    fun hidesSpend(tool: Tool<*>): Boolean = false
 }

@@ -1,6 +1,9 @@
 package link.socket.ampere.agents.execution.executor
 
 import co.touchlab.kermit.Logger
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -9,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -35,6 +39,7 @@ import link.socket.ampere.agents.execution.executor.acp.AcpRemoteException
 import link.socket.ampere.agents.execution.executor.acp.AcpRequestRefused
 import link.socket.ampere.agents.execution.executor.acp.AcpTransport
 import link.socket.ampere.agents.execution.executor.acp.ClientCapabilities
+import link.socket.ampere.agents.execution.executor.acp.ClientSessionCapabilities
 import link.socket.ampere.agents.execution.executor.acp.ContentBlock
 import link.socket.ampere.agents.execution.executor.acp.Fingerprint
 import link.socket.ampere.agents.execution.executor.acp.FsCapabilities
@@ -53,6 +58,7 @@ import link.socket.ampere.agents.execution.executor.acp.RequestPermissionParams
 import link.socket.ampere.agents.execution.executor.acp.RequestPermissionResult
 import link.socket.ampere.agents.execution.executor.acp.SessionUpdate
 import link.socket.ampere.agents.execution.executor.acp.StopReason
+import link.socket.ampere.agents.execution.executor.acp.TokenUsageCapabilities
 import link.socket.ampere.agents.execution.executor.acp.ToolKind
 import link.socket.ampere.agents.execution.executor.acp.WorkspaceObserver
 import link.socket.ampere.agents.execution.executor.acp.WriteTextFileParams
@@ -64,6 +70,9 @@ import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.agents.health.ExecutorSystemHealth
+import link.socket.ampere.api.model.TokenUsage
+import link.socket.ampere.domain.ai.provider.AIProvider
+import link.socket.ampere.domain.ai.provider.ProviderId
 import link.socket.ampere.util.ioDispatcher
 import link.socket.ampere.util.systemFileSystem
 import okio.FileSystem
@@ -127,6 +136,8 @@ import okio.Path.Companion.toPath
  * @param readerScope Where the connection's reader and the agent's requests run. Null — the
  *   default — is a scope of this executor's own on the IO dispatcher, ended by [close]. A test
  *   passes its own so the whole exchange runs on one scheduler.
+ * @param reportsUsage Whether this harness is known to report the tokens a turn spends. False by
+ *   default, because ACP has no way for an agent to say so in advance; see [hidesSpend].
  */
 class AcpCodeExecutor(
     override val id: ExecutorId,
@@ -147,12 +158,15 @@ class AcpCodeExecutor(
     ),
     private val logger: Logger = Logger.withTag("AcpCodeExecutor"),
     private val readerScope: CoroutineScope? = null,
+    private val reportsUsage: Boolean = false,
 ) : CodeExecutor {
 
     private class Live(
         val connection: AcpConnection,
         val agent: Implementation?,
         val sessions: MutableMap<String, String> = mutableMapOf(),
+        /** Each session's cost in USD as of its last turn; the agent reports a running total. */
+        val sessionCosts: MutableMap<String, Double> = mutableMapOf(),
     )
 
     private class ActiveTurn(
@@ -187,6 +201,18 @@ class AcpCodeExecutor(
 
     private val turnsLock = Mutex()
     private val turns = mutableMapOf<String, ActiveTurn>()
+
+    /** A turn that ran to its end reported no tokens, whatever [reportsUsage] promised. */
+    @Volatile
+    private var foundSilent = false
+
+    /**
+     * True for a harness not known to report its usage, and for one that was until a finished
+     * turn of its reported nothing (AMPR-562) — unless the consumer accepted that with
+     * [HarnessPolicy.allowUnreportedSpend].
+     */
+    override fun hidesSpend(tool: Tool<*>): Boolean =
+        !policy.allowUnreportedSpend && (!reportsUsage || foundSilent)
 
     /** The agent's name and version once it has answered `initialize`; null before. */
     val agentInfo: Implementation?
@@ -282,10 +308,82 @@ class AcpCodeExecutor(
         )
 
         val prompt = HarnessPrompt.render(request, target, fileAccess, readOnly = asked == Asked.ANSWER)
-        val end = runTurn(live, sessionId, fence, turn, prompt)
+        val promptedAt = Clock.System.now()
+        val end = try {
+            runTurn(live, sessionId, fence, turn, prompt)
+        } catch (e: CancellationException) {
+            // This flow can no longer emit, so the spend goes to whoever is still listening.
+            withContext(NonCancellable) {
+                currentCoroutineContext()[CancelledSpend]?.reported =
+                    spendOf(live, sessionId, turn, promptedAt, errorType = "Cancelled")
+            }
+            throw e
+        }
+        if (end is TurnEnd.Finished && end.result.reason != StopReason.CANCELLED && turn.spend == null) {
+            foundSilent = true
+        }
+        spendOf(live, sessionId, turn, promptedAt, end.errorType())?.let { emit(it) }
 
         val after = observer.snapshot()
         emit(settle(request, startedAt, live, fence, turn, end, before, after, asked))
+    }
+
+    /**
+     * What [turn] spent, or null when the agent reported neither tokens nor a cost. The cost is
+     * the rise in the session's total since its last turn; a total that fell was started over by
+     * the agent, so all of it is new.
+     */
+    private suspend fun spendOf(
+        live: Live,
+        sessionId: String,
+        turn: HarnessTurn,
+        promptedAt: Instant,
+        errorType: String?,
+    ): ExecutionStatus.SpendReported? {
+        val cost = turn.sessionCostUsd?.let { total ->
+            val before = lifecycle.withLock { live.sessionCosts.put(sessionId, total) } ?: 0.0
+            if (total < before) total else total - before
+        }
+        val spend = turn.spend
+        if (spend == null && cost == null) return null
+        val now = Clock.System.now()
+        val model = turn.model.takeIf { spend != null }
+        return ExecutionStatus.SpendReported(
+            executorId = id,
+            timestamp = now,
+            usage = TokenUsage(
+                inputTokens = spend?.input?.toCount(),
+                outputTokens = spend?.output?.toCount(),
+                estimatedCost = cost,
+                cacheReadInputTokens = spend?.cacheRead?.toCount(),
+                cacheWriteInputTokens = spend?.cacheWrite?.toCount(),
+            ),
+            providerId = model?.let(::makerOf),
+            modelId = model,
+            latencyMs = (now - promptedAt).inWholeMilliseconds,
+            errorType = errorType,
+        )
+    }
+
+    private fun TurnEnd.errorType(): String? = when (this) {
+        is TurnEnd.Finished -> if (result.reason == StopReason.CANCELLED) "Cancelled" else null
+        TurnEnd.TimedOut -> "TimedOut"
+        is TurnEnd.Failed -> cause::class.simpleName ?: "Failed"
+    }
+
+    private fun Long.toCount(): Int = coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+
+    /**
+     * The maker of [model] when Ampere's catalogue has it. A harness may add a route before the
+     * name (`anthropic/…`) and a date or a variant after it.
+     */
+    private fun makerOf(model: String): ProviderId? {
+        val name = model.substringAfterLast('/')
+        return AIProvider.ALL_PROVIDERS.firstOrNull { provider ->
+            provider.availableModels.any { known ->
+                name == known.name || name.startsWith("${known.name}-") || name.startsWith("${known.name}[")
+            }
+        }?.id
     }
 
     /**
@@ -331,7 +429,7 @@ class AcpCodeExecutor(
             return coroutineScope {
                 val ending = async {
                     try {
-                        promptOnce(live, sessionId, prompt) { update ->
+                        promptOnce(live, sessionId, prompt, turn::recordResult) { update ->
                             turn.collect(update).forEach { statuses.send(it) }
                         }
                     } finally {
@@ -350,17 +448,19 @@ class AcpCodeExecutor(
         live: Live,
         sessionId: String,
         prompt: String,
+        onResult: (PromptResult) -> Unit,
         onUpdate: suspend (SessionUpdate) -> Unit,
     ): TurnEnd {
         val blocks = listOf(ContentBlock.text(prompt))
+        suspend fun ask() = live.connection.prompt(sessionId, blocks, policy.cancelGrace, onResult, onUpdate)
         return try {
             val timeout = policy.promptTimeout
             val result = if (timeout == null) {
-                live.connection.prompt(sessionId, blocks, policy.cancelGrace, onUpdate)
+                ask()
             } else {
-                withTimeoutOrNull(timeout) { live.connection.prompt(sessionId, blocks, policy.cancelGrace, onUpdate) }
-                    ?: return TurnEnd.TimedOut
+                withTimeoutOrNull(timeout) { ask() } ?: return TurnEnd.TimedOut
             }
+            onResult(result)
             TurnEnd.Finished(result)
         } catch (e: CancellationException) {
             throw e
@@ -643,7 +743,10 @@ class AcpCodeExecutor(
         val initialized = try {
             withTimeoutOrNull(policy.startTimeout) {
                 connection.initialize(
-                    capabilities = ClientCapabilities(fs = FsCapabilities(readTextFile = true, writeTextFile = true)),
+                    capabilities = ClientCapabilities(
+                        fs = FsCapabilities(readTextFile = true, writeTextFile = true),
+                        session = ClientSessionCapabilities(tokenUsage = TokenUsageCapabilities),
+                    ),
                     clientInfo = clientInfo,
                 )
             }
@@ -781,4 +884,17 @@ class AcpCodeExecutor(
     }
 
     companion object
+}
+
+/**
+ * Where a cancelled call's [ExecutionStatus.SpendReported] goes (AMPR-562): a cancelled flow
+ * cannot emit, and the tokens were spent all the same. The engine puts one in the context it
+ * collects under and reads it when the collection ends.
+ */
+internal class CancelledSpend : AbstractCoroutineContextElement(CancelledSpend) {
+
+    @Volatile
+    var reported: ExecutionStatus.SpendReported? = null
+
+    companion object Key : CoroutineContext.Key<CancelledSpend>
 }

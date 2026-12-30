@@ -907,6 +907,51 @@ class ArcTraceProjectionTest {
         assertEquals(trace.phases.sumOf { it.modelInvocations.size }, assertNotNull(trace.usage).total.modelCalls)
     }
 
+    @Test
+    fun `a harness turn names its harness and takes no other call's start`() = runTest {
+        val runId = "run-harness"
+        fun completed(id: String, executorId: String?) = ProviderCallCompletedEvent(
+            eventId = id,
+            timestamp = Instant.fromEpochMilliseconds(if (executorId == null) 1_400 else 1_300),
+            eventSource = EventSource.Agent("doer-agent"),
+            workflowId = runId,
+            agentId = "doer-agent",
+            cognitivePhase = CognitivePhase.EXECUTE,
+            providerId = "anthropic",
+            modelId = "claude-sonnet-5",
+            usage = TokenUsage(inputTokens = 100, outputTokens = 10),
+            latencyMs = 200,
+            success = true,
+            executorId = executorId,
+            invocationId = executorId?.let { "invocation-1" },
+        )
+        val start = ProviderCallStartedEvent(
+            eventId = "own-start",
+            timestamp = Instant.fromEpochMilliseconds(1_000),
+            eventSource = EventSource.Agent("doer-agent"),
+            workflowId = runId,
+            agentId = "doer-agent",
+            cognitivePhase = CognitivePhase.EXECUTE,
+            providerId = "anthropic",
+            modelId = "claude-sonnet-5",
+            routingReason = "rule",
+        )
+        for (event in listOf(start, completed("harness", "claude-code"), completed("own", null))) {
+            eventRepository.saveEvent(event, envelope = EventEnvelope(runId = runId)).getOrThrow()
+        }
+
+        val trace = projection.project(runId).getOrThrow()
+
+        val calls = trace.phases.flatMap { it.modelInvocations }.associateBy { it.eventId }
+        val harness = calls.getValue("harness")
+        assertEquals("claude-code", harness.executorId)
+        assertEquals("invocation-1", harness.invocationId)
+        assertEquals(null, harness.routingReason)
+        assertEquals(Instant.fromEpochMilliseconds(1_100), harness.startedAt, "dated from its latency")
+        assertEquals("rule", calls.getValue("own").routingReason, "the start stayed with the call it began")
+        assertEquals(220, assertNotNull(trace.usage).total.let { it.inputTokens + it.outputTokens })
+    }
+
     private suspend fun saveCall(runId: String, usage: TokenUsage, seat: String? = null) {
         eventRepository.saveEvent(
             ProviderCallCompletedEvent(

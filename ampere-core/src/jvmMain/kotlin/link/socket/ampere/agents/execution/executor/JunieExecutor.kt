@@ -30,6 +30,9 @@ internal val JUNIE_ACP_ARGUMENTS: List<String> = listOf("--acp=true")
  * file is the person's own, so the post-turn audit is the fence that holds. `HarnessFence`
  * answers whatever Junie does ask.
  *
+ * Whether Junie reports what a turn spent is not known, so it is not declared to: under a token
+ * quota its steps are refused unless [policy] sets [HarnessPolicy.allowUnreportedSpend] (AMPR-562).
+ *
  * Bind it behind the tool a planner nominates:
  * ```kotlin
  * val harness = AcpCodeExecutor.junie(environment = mapOf("JUNIE_API_KEY" to key))

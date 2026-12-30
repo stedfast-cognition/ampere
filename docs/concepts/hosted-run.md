@@ -356,6 +356,13 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     and PLAN count, though only its steps are stopped. A trip is an ordinary step failure
     (invariant 17) named `Quota.Tokens:<seat>` or `Quota.Cost:<seat>`, and the other seats go
     on. `open` and `resume` refuse one for a role the roster does not have.
+    **A harness's spend counts, and one that hides it is refused** (AMPR-562). A coding harness's
+    turn is on the record as one model call with the tokens it reported, so it spends the run's
+    and its seat's quotas like any other. A step on a harness that reports none trips a token
+    quota, run-wide or its seat's, at admission: an ordinary step failure, since `quotaReached`
+    asks with no tool and finds the quota unspent, so other steps go on. The consumer opts out
+    per harness (`HarnessPolicy.allowUnreportedSpend`). A USD quota refuses nothing on this
+    account. A turn is never stopped part-way, so a run can pass its quota by one whole turn.
     **A reached quota stops steps, not the loop**: the cycle's goal question and LEARN, and one
     PLAN call for each cycle left under `cycles`, still run, so a run can pass its token or USD
     quota by what they spend.
@@ -1310,7 +1317,8 @@ Quotas (AMPR-445) deliberately come without: a Soft quota or any `Resist` from o
 one when an Arc consumer needs a cap), and counts of anything but steps
 (`Rule.Quota.Count` over another label is a rule the Breaker cannot evaluate). USD and
 per-seat quotas (AMPR-544) come without: ending the loop at a reached quota, moving a seat to
-a cheaper model as its budget runs low, and a harness turn's spend, which no event reports.
+a cheaper model as its budget runs low, and refusing a harness that reports no cost under a USD
+quota.
 
 Within RECALL, two things are deliberately absent. There is no embedding or search
 inside Ampere — a `RecallSource` does its own retrieval — and there is no ranking

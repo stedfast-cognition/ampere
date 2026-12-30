@@ -411,4 +411,18 @@ class EventSerializationTest {
             assertEquals(original, json.decodeFromJsonElement(Event.serializer(), encoded))
         }
     }
+
+    @Test
+    fun `a harness turn round-trips its executor and invocation and any other call has neither key`() {
+        val own = providerCallCompleted()
+        val harness = own.copy(executorId = "opencode", invocationId = "invocation-1")
+
+        val ownJson = json.encodeToJsonElement(Event.serializer(), own).jsonObject
+        val harnessJson = json.encodeToJsonElement(Event.serializer(), harness).jsonObject
+
+        assertFalse("executorId" in ownJson.keys || "invocationId" in ownJson.keys, "a model call changed its shape")
+        assertEquals("\"opencode\"", harnessJson.getValue("executorId").toString())
+        assertEquals(own, json.decodeFromJsonElement(Event.serializer(), ownJson))
+        assertEquals(harness, json.decodeFromJsonElement(Event.serializer(), harnessJson))
+    }
 }

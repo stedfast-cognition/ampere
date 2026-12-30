@@ -169,6 +169,26 @@ Three pressures fix the shape:
   `Writing` with its `filePath` and `operation` (AMPR-495). `ArcTraceProjection` folds them
   into `ToolCallTrace.progress`. The executor publishes nothing itself: it has no door, and
   the outcome is still read from the terminal status alone.
+- **What a turn spent is recorded once, as a model call, by the engine** (AMPR-562). The executor
+  emits one `ExecutionStatus.SpendReported` before the terminal status, and the engine publishes
+  it as a `ProviderCallCompletedEvent` under the run, the deciding agent and its seat, with the
+  harness's `executorId` and the pair's `invocationId`. So a run's quotas, trace and usage count
+  it with no term of their own. The client advertises `session.tokenUsage`. A turn that streamed
+  `token_usage` is counted from those updates, any other from the response's `usage`, never both.
+  `AcpUsage.spend()` is the one place counts are normalised, and input plus output always come to
+  the reported `totalTokens`. Cost is the rise in the session's cumulative `cost` since its last
+  turn. A turn that timed out or was cancelled keeps its usage: the answer to `session/cancel`
+  carries it, and a cancelled flow, which cannot emit, leaves it in `CancelledSpend` in the
+  engine's context. One model is named only when every counted call named the same one;
+  otherwise the event is flagged `transportChoosesModel`. An update sent between turns has no
+  turn to belong to and is not counted.
+- **A harness that does not report its tokens is refused under a token quota** (AMPR-562).
+  `Executor.hidesSpend(tool)` says so, `RoutedExecutor` answers for the executor it routes to, and
+  the Breaker asks while it evaluates a `Rule.Quota.Tokens`, before anything is spawned.
+  `openCode` and `claudeCode` declare that they report; `junie` and a YAML `kind: acp` entry do
+  not. A declared harness whose finished turn reported nothing hides its spend from then on.
+  `HarnessPolicy.allowUnreportedSpend` (`allow-unreported-spend: true` in YAML) lets one run
+  uncounted.
 - **No ACP type reaches an `ExecutionOutcome`.** Outcome variants stay tool-agnostic
   (MemoryProvenance); the harness's account rides in
   `validation.codeChanges.diffSummary`, which `describeResult()` renders for the next step.
@@ -252,13 +272,18 @@ Three pressures fix the shape:
   caller's JSON is merged over the permission asks, key by key, and wins on a collision.
 - **Bound a turn** — `HarnessPolicy(promptTimeout = 10.minutes)`; the step fails `TIMEOUT`,
   retryable, with whatever changed in `partiallyChangedFiles`.
+- **Run a silent harness beside a token quota** — `HarnessPolicy(allowUnreportedSpend = true)`,
+  for a flat-rate plan, or a quota meant only for in-process calls. Claude Code bound through a
+  YAML `kind: acp` entry needs it too, because only the `claudeCode(...)` factory declares that
+  it reports.
 - **Bind Junie** — `AcpCodeExecutor.junie(environment = mapOf("JUNIE_API_KEY" to key))`,
   launched as the ACP registry's `junie` entry launches it, `junie --acp=true`. Pick the model
   with `extraArguments = listOf("--model", …)` or `JUNIE_MODEL`. YAML has no `kind: junie`
   yet. Until it does, a `kind: acp` entry keyed `junie` with `binary: junie` and
   `arguments: ["--acp=true"]` builds the same command line and id.
 - **Add another harness** — a factory like `openCode`, `claudeCode` or `junie` with its own
-  `id` and command line; nothing else changes.
+  `id` and command line, and `reportsUsage = true` only once a turn of it is known to report
+  its tokens.
 - **Test against a fake agent** — `commonTest`'s `InMemoryAcpTransport` + `ScriptedAcpAgent`
   drive the whole executor without a process; `jvmTest`'s `FakeAcpAgentScript` is a real `sh`
   process for the transport and the git audit.
@@ -322,5 +347,13 @@ Three pressures fix the shape:
   carried no workspace and this was the only way in; now it pins every run through that
   executor to one tree. Open the run with its `workspace` and leave the executor unbound, or
   bound only as the fallback.
+- *Adding a usage's `inputTokens` and `outputTokens` to get the spend.* In OpenCode's and the
+  Claude adapter's response `usage`, cached input is outside `inputTokens`: one measured turn
+  gave 384 that way and had spent 86,368 (AMPR-540). Take `AcpUsage.spend()`.
+- *Counting `usage_update.used`, or recording its `cost` as the turn's.* `used` is how full the
+  context is. `cost` is the session's running total, and one session serves every harness step
+  of a run.
+- *Estimating a silent harness's tokens from its text.* The stream never shows the input, which
+  was over 99% of that measured turn. Refuse the step or let it run uncounted, and say which.
 - *A `commonMain` subprocess.* `ProcessGroups` is JVM; the common half must stay behind
   `AcpTransport`, or the module stops compiling for Android, iOS, JS and wasmJs.

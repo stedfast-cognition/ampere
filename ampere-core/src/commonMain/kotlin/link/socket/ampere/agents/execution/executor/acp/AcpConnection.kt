@@ -159,12 +159,14 @@ class AcpConnection(
      * Cancellation is the ACP handshake (AMPR-489, D9): the cancelling coroutine sends
      * `session/cancel` under [NonCancellable], waits up to [cancelGrace] for the agent to
      * answer the open prompt with `cancelled`, and closes the connection — which ends the
-     * agent — if it does not. Then the cancellation propagates as itself.
+     * agent — if it does not. Then the cancellation propagates as itself. What the agent did
+     * answer goes to [onCancelledResult] first, because it says what the turn had spent (AMPR-562).
      */
     suspend fun prompt(
         sessionId: String,
         blocks: List<ContentBlock>,
         cancelGrace: Duration,
+        onCancelledResult: (PromptResult) -> Unit = {},
         onUpdate: suspend (SessionUpdate) -> Unit,
     ): PromptResult {
         listenersLock.withLock { updateListeners[sessionId] = onUpdate }
@@ -180,7 +182,9 @@ class AcpConnection(
             val response = try {
                 deferred.await()
             } catch (e: CancellationException) {
-                withContext(NonCancellable) { cancelTurn(sessionId, deferred, cancelGrace) }
+                withContext(NonCancellable) {
+                    cancelTurn(sessionId, deferred, cancelGrace)?.let(onCancelledResult)
+                }
                 throw e
             }
             response.error?.let { throw AcpRemoteException(AcpMethods.SESSION_PROMPT, it) }
@@ -205,14 +209,18 @@ class AcpConnection(
         sessionId: String,
         deferred: CompletableDeferred<JsonRpcMessage>,
         grace: Duration,
-    ) {
+    ): PromptResult? {
         runCatching { cancel(sessionId) }
             .onFailure { logger.w(it) { "Could not send session/cancel; closing the connection" } }
-        val answered = withTimeoutOrNull(grace) { runCatching { deferred.await() }.isSuccess } ?: false
-        if (!answered) {
+        val answer = withTimeoutOrNull(grace) { runCatching { deferred.await() }.getOrNull() }
+        if (answer == null) {
             logger.w { "The agent did not answer session/cancel within $grace; closing the connection" }
             close()
+            return null
         }
+        return runCatching {
+            decodeResult(PromptResult.serializer(), answer.result, AcpMethods.SESSION_PROMPT)
+        }.getOrNull()
     }
 
     private suspend fun <P, R> requestTyped(

@@ -96,6 +96,7 @@ fun AcpCodeExecutor.Companion.openCode(
         observerFactory = { target -> GitWorkspaceObserver(File(target.baseDirectory)) },
         policy = policy,
         workspace = workspace,
+        reportsUsage = true,
     )
 }
 

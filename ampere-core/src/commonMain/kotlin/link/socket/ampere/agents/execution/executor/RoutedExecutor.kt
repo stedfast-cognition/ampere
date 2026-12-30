@@ -52,6 +52,8 @@ class RoutedExecutor(
 
     override fun performerFor(tool: Tool<*>): ExecutorId = executorFor(tool).performerFor(tool)
 
+    override fun hidesSpend(tool: Tool<*>): Boolean = executorFor(tool).hidesSpend(tool)
+
     /**
      * The default's health and every binding's, folded: available only when all are, with
      * each unavailable binding's issues listed under its tool id.
