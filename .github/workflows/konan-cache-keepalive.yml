@@ -1,0 +1,51 @@
+name: Konan cache keep-alive
+
+# GitHub deletes an Actions cache entry nobody has read for 7 days. This repo goes quiet for longer
+# than that (three times between September and December 2026), and each time the iOS jobs'
+# ~/.konan buckets went with it, leaving the next runs to rebuild them on the slowest runners we
+# have. Restoring an entry counts as reading it, so read both every other day.
+#
+# No Mac needed: a cache entry is not tied to the OS that wrote it, only to its key and path. The
+# keys below must stay in step with "Restore Kotlin/Native toolchain" in ci.yml, with
+# `runner.os` spelled out as macOS because this job runs on ubuntu.
+on:
+  schedule:
+    - cron: '17 5 */2 * *'
+  workflow_dispatch:
+  # So that an edit to this file is tried before it merges.
+  pull_request:
+    paths:
+      - .github/workflows/konan-cache-keepalive.yml
+
+permissions:
+  contents: read
+
+jobs:
+  touch:
+    name: Read the ${{ matrix.bucket }} bucket
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        bucket: [ konan-kotlin, konan-swift ]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # A real restore, not lookup-only: GitHub does not say whether a lookup counts as an access.
+      - name: Restore the bucket
+        id: bucket
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.konan
+          key: ${{ matrix.bucket }}-v2-macOS-ios-${{ hashFiles('gradle.properties') }}
+          restore-keys: |
+            ${{ matrix.bucket }}-v2-macOS-ios-
+            ${{ matrix.bucket }}-macOS-ios-
+
+      # Not a failure: the next main run rebuilds and saves it, at the cost of one slow run.
+      - name: Report a missing bucket
+        if: steps.bucket.outputs.cache-matched-key == ''
+        run: echo "::warning title=Konan bucket missing::No ${{ matrix.bucket }} bucket to keep alive. The next iOS run on main will rebuild it."
