@@ -159,7 +159,7 @@ class CurrentGenerationModelCatalogTest {
     }
 
     @Test
-    fun `gemini 3 and later and openai from gpt-5_5 name the thinking level they default to and nothing else does`() {
+    fun `only gemini 3 and later and openai from gpt-5_5 and claude 5 name a default thinking level`() {
         val expected = mapOf(
             "gemini-3.1-pro-preview" to ThinkingLevel.HIGH,
             "gemini-3.8-flash" to ThinkingLevel.MEDIUM,
@@ -173,6 +173,15 @@ class CurrentGenerationModelCatalogTest {
             "gpt-6-luna" to ThinkingLevel.MEDIUM,
             "gpt-5.6-terra" to ThinkingLevel.MEDIUM,
             "gpt-5.6-luna" to ThinkingLevel.MEDIUM,
+            // AMPR-563: the default effort of the Claude models that think unasked.
+            "claude-opus-5-6" to ThinkingLevel.MEDIUM,
+            "claude-sonnet-5-6" to ThinkingLevel.MEDIUM,
+            "claude-opus-5-5" to ThinkingLevel.MEDIUM,
+            "claude-haiku-5-5" to ThinkingLevel.MEDIUM,
+            "claude-sonnet-5-5" to ThinkingLevel.HIGH,
+            "claude-opus-5" to ThinkingLevel.HIGH,
+            "claude-sonnet-5" to ThinkingLevel.HIGH,
+            "claude-fable-5-1" to ThinkingLevel.HIGH,
         )
         val actual = allModels
             .mapNotNull { model -> model.features.defaultThinking?.let { model.name to it } }
