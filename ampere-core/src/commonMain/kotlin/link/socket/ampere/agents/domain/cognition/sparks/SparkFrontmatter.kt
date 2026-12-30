@@ -28,9 +28,9 @@ internal sealed interface SparkFrontmatter {
 
 /**
  * Frontmatter shape for a phase-oriented spark — prompt-only, no
- * capability narrowing. Mirrors the historical YAML fields of
- * [DeclarativePhaseSparkSource] one-for-one so the migration is a fence
- * rewrite, not a schema overhaul.
+ * capability narrowing. Carries the fields of [DeclarativePhaseSparkSource]
+ * that are not read from the body. It names no model: that is declared on the
+ * seat or role that runs the spark (AMPR-558).
  */
 @Serializable
 @SerialName("phase")
@@ -40,7 +40,6 @@ internal data class PhaseSparkFrontmatter(
     val whenToUse: String,
     val phases: Set<CognitivePhase> = setOf(CognitivePhase.PLAN),
     val tags: Set<String> = emptySet(),
-    val modelPreference: String? = null,
     val agentRole: String? = null,
     val requestedToolIds: Set<String> = emptySet(),
 ) : SparkFrontmatter

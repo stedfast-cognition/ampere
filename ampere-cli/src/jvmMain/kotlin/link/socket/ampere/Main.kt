@@ -14,6 +14,7 @@ import link.socket.ampere.agents.definition.qa.QualityState
 import link.socket.ampere.config.AmpereConfig
 import link.socket.ampere.config.ConfigConverter
 import link.socket.ampere.config.ConfigParser
+import link.socket.ampere.config.modelDescriptorSource
 import link.socket.ampere.data.DEFAULT_JSON
 import link.socket.ampere.data.createJvmDriver
 import link.socket.ampere.domain.koog.KoogAgentFactory
@@ -111,6 +112,7 @@ fun main(args: Array<String>) {
         // with no section, the default executor and no extra tools.
         executor = context.executor,
         additionalTools = context.harnessTools,
+        modelDescriptorSource = modelDescriptorSource(config),
     )
 
     // Create agents based on team configuration (or defaults if no config)
@@ -185,6 +187,9 @@ fun main(args: Array<String>) {
  * 3. ampere.yml in current directory
  * 4. .ampere/config.yaml in current directory
  *
+ * A file that does not parse ends the process (AMPR-558). Going on with the defaults would
+ * drop every other setting in it, the `workspace:` agents are confined to among them.
+ *
  * @return Parsed configuration or null if no config file found
  */
 private fun loadConfiguration(args: Array<String>): AmpereConfig? {
@@ -224,7 +229,7 @@ private fun loadConfiguration(args: Array<String>): AmpereConfig? {
         config
     } catch (e: Exception) {
         System.err.println("Error loading configuration from ${configFile.path}: ${e.message}")
-        null
+        exitProcess(2)
     }
 }
 

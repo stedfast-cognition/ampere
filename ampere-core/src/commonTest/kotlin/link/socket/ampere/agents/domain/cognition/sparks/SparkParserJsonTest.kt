@@ -24,7 +24,6 @@ class SparkParserJsonTest {
             |  "whenToUse": "tasks involving recipes",
             |  "phases": ["PLAN", "EXECUTE"],
             |  "tags": ["cooking", "recipes"],
-            |  "modelPreference": "gpt-4o-mini",
             |  "agentRole": "Chef",
             |  "requestedToolIds": ["read_recipe", "convert_units"]
             |}
@@ -43,7 +42,6 @@ class SparkParserJsonTest {
         assertEquals("tasks involving recipes", source.frontmatter.whenToUse)
         assertEquals(setOf(CognitivePhase.PLAN, CognitivePhase.EXECUTE), source.frontmatter.phases)
         assertEquals(setOf("cooking", "recipes"), source.frontmatter.tags)
-        assertEquals("gpt-4o-mini", source.frontmatter.modelPreference)
         assertEquals("Chef", source.frontmatter.agentRole)
         assertEquals(setOf("read_recipe", "convert_units"), source.frontmatter.requestedToolIds)
         assertTrue(source.body.startsWith("# Cooking Domain"))
@@ -322,7 +320,6 @@ class SparkParserJsonTest {
         val source = assertIs<DeclarativeSparkSource.Phase>(result.source)
         assertEquals(setOf(CognitivePhase.PLAN), source.frontmatter.phases)
         assertEquals(emptySet(), source.frontmatter.tags)
-        assertNull(source.frontmatter.modelPreference)
         assertNull(source.frontmatter.agentRole)
     }
 
@@ -426,6 +423,28 @@ class SparkParserJsonTest {
                 result.error is SparkParseError.MissingRequiredField,
             "expected unknown field to fail parsing; got ${result.error}",
         )
+    }
+
+    @Test
+    fun `a spark that names a model is refused by the key`() {
+        // Removed in AMPR-558: nothing ever read it, so accepting it read as applied.
+        val raw = """
+            |---json
+            |{
+            |  "type": "phase",
+            |  "id": "x",
+            |  "name": "X",
+            |  "whenToUse": "y",
+            |  "modelPreference": "gpt-4o-mini"
+            |}
+            |---
+            |
+            |Body.
+        """.trimMargin()
+
+        val result = parseSpark(raw)
+        assertIs<SparkParseResult.Failed>(result)
+        assertTrue("modelPreference" in result.error.toString(), "got ${result.error}")
     }
 
     @Test

@@ -19,7 +19,6 @@ internal data class DeclarativePhaseSparkSource(
     val body: String,
     val phases: Set<CognitivePhase> = setOf(CognitivePhase.PLAN),
     val tags: Set<String> = emptySet(),
-    val modelPreference: String? = null,
     val phaseContributions: Map<CognitivePhase, String> = emptyMap(),
     val agentRole: String? = null,
     val requestedToolIds: Set<String> = emptySet(),
@@ -46,7 +45,6 @@ internal data class DeclarativePhaseSpark(
     override val phaseContributions: Map<CognitivePhase, String>,
     val whenToUse: String,
     val tags: Set<String> = emptySet(),
-    val modelPreference: String? = null,
     override val agentRole: String? = null,
     override val requestedToolIds: Set<String> = emptySet(),
 ) : PhaseSpark() {
@@ -73,7 +71,6 @@ internal fun DeclarativePhaseSparkSource.toPhaseSpark(): DeclarativePhaseSpark =
         phaseContributions = phaseContributions,
         whenToUse = whenToUse,
         tags = tags,
-        modelPreference = modelPreference,
         agentRole = agentRole,
         requestedToolIds = requestedToolIds,
     )

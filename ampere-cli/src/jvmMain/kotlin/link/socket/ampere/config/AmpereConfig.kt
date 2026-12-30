@@ -1,11 +1,16 @@
 package link.socket.ampere.config
 
+import java.io.File
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import link.socket.ampere.agents.execution.executor.HarnessConfig
 
 /**
  * Root configuration for an Ampere environment.
+ *
+ * [ConfigParser] refuses a key that no type here declares (AMPR-558), so a key the CLI reads
+ * must be declared even when something else decodes it, as [modelOverrides] is.
  *
  * Example YAML:
  * ```yaml
@@ -59,6 +64,35 @@ data class AmpereConfig(
      * for an entry's fields. Empty, the default, routes nothing.
      */
     val harnesses: Map<String, HarnessConfig> = emptyMap(),
+
+    /**
+     * Re-rated models, keyed by model name (AMPR-558). Declared so the section parses and a
+     * misspelt field in it is refused; what applies it is [modelDescriptorSource], which reads
+     * the section from [sourceFile] itself.
+     */
+    @SerialName("model-overrides")
+    val modelOverrides: Map<String, ModelOverrideConfig> = emptyMap(),
+
+    /** The file this was parsed from; null when it was parsed from a string. Not a key. */
+    @Transient
+    val sourceFile: File? = null,
+)
+
+/**
+ * The fields one `model-overrides:` entry may set. Their values are checked and applied by
+ * `YamlModelDescriptorSource`, the one decoder of the section.
+ */
+@Serializable
+data class ModelOverrideConfig(
+    /** Capability tier: ZERO, ONE, TWO, THREE, or FOUR */
+    val rung: String? = null,
+
+    /** USD per normalized Watt (1 Watt = 1000 tokens) */
+    @SerialName("cost-per-watt")
+    val costPerWatt: Double? = null,
+
+    /** Replaces the model's capability set */
+    val capabilities: List<String>? = null,
 )
 
 /**
@@ -86,6 +120,12 @@ data class AIProviderConfig(
 
     /** Required with provider openrouter: anthropic, openai, or gemini. Ignored otherwise. */
     val maker: String? = null,
+
+    /**
+     * Declared only to be refused by name: the library's loader reads this key from the same
+     * file, and the CLI does not. [ConfigParser] fails the load when it is set.
+     */
+    val apiKey: String? = null,
 
     /** Optional fallback providers if primary fails */
     val backups: List<AIProviderConfig> = emptyList(),

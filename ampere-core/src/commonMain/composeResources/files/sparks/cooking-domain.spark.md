@@ -5,8 +5,7 @@
   "name": "Cooking Domain",
   "whenToUse": "tasks that mention recipes, ingredients, meal planning, cooking techniques, or kitchen workflows",
   "phases": ["PLAN", "EXECUTE"],
-  "tags": ["cooking", "recipes", "food", "kitchen"],
-  "modelPreference": "gpt-4o-mini"
+  "tags": ["cooking", "recipes", "food", "kitchen"]
 }
 ---
 
