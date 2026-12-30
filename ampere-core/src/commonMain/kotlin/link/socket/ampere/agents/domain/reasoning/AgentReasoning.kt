@@ -1,5 +1,7 @@
 package link.socket.ampere.agents.domain.reasoning
 
+import com.aallam.openai.api.chat.ChatMessage
+import com.aallam.openai.api.chat.Tool as WireTool
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
@@ -426,6 +428,48 @@ class AgentReasoning private constructor(
             routingContext = routingContext(requirements, phase),
         ) ?: throw IllegalStateException("No LLM service configured")
     }
+
+    /**
+     * Opens a conversation with tools (AMPR-556): [callLLM]'s routing and system message,
+     * settled once from the opening [prompt] for every turn [converse] then makes. Null when
+     * this unit's calls cannot carry a tool; see [AgentLLMService.openConversation].
+     */
+    internal suspend fun openConversation(
+        prompt: String,
+        phase: CognitivePhase,
+        maxTokens: Int,
+    ): ConversationRoute? {
+        if (mockResponses?.llmCall != null) return null
+        return llmService?.openConversation(
+            prompt = prompt,
+            systemMessage = "You are a ${settings.agentRole} agent.",
+            maxTokens = maxTokens,
+            routingContext = routingContext(requirements = null, phase = phase),
+        )
+    }
+
+    /** [prompt] answered in text on [route], with no tool declared; see [AgentLLMService.answer]. */
+    internal suspend fun answer(route: ConversationRoute, prompt: String, maxTokens: Int): String =
+        llmService?.answer(route, prompt, maxTokens = maxTokens)?.text
+            ?: throw IllegalStateException("No LLM service configured")
+
+    /** One turn on [route], filed under the phase it was opened in; see [AgentLLMService.converse]. */
+    internal suspend fun converse(
+        route: ConversationRoute,
+        messages: List<ChatMessage>,
+        tools: List<WireTool>,
+        maxTokens: Int,
+        mayCallTools: Boolean,
+    ): ConversationTurn =
+        llmService?.converse(route, messages, tools, maxTokens, mayCallTools)
+            ?: throw IllegalStateException("No LLM service configured")
+
+    /**
+     * Whether a strategy registered for [toolId] would write its arguments. The engine prefers
+     * one over the arguments a call arrives with, so such a tool cannot be called with a
+     * model's own.
+     */
+    internal fun hasStrategyFor(toolId: String): Boolean = toolId in settings.parameterStrategies
 
     /**
      * Calls the LLM expecting a JSON response.

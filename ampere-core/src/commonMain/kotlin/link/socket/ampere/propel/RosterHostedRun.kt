@@ -1277,7 +1277,9 @@ internal class RosterHostedRun(
      * bracket and one door, and holds one step at a time. A step that names a tool runs beside
      * others only when its tool declares `concurrentSafe`; one whose tool its seat does not
      * have fails at dispatch, and is taken as unsafe on the way there. A reasoning step touches
-     * nothing outside its seat, so only the seat holds it back.
+     * nothing outside its seat, so only the seat holds it back. Under [StepLoop.Bounded] it may
+     * call any tool its seat offers, so it runs beside others only when all of those declare
+     * `concurrentSafe` (AMPR-556).
      *
      * Read once, before the walk, into [stepSeats]: finding a step's seat reads the live tools
      * of every seat, whose spark stacks the steps running are changing. A run that walks one
@@ -1287,8 +1289,10 @@ internal class RosterHostedRun(
         if (policy.maxConcurrentSteps == 1) return { _, _ -> false }
         val placed = toRun.tasks.associate { it.id to seatFor(it) }
         val overlaps = toRun.tasks.filter { step ->
-            val toolId = step.planStepToolId ?: return@filter true
-            placed.getValue(step.id).toolFor(toolId)?.concurrentSafe == true
+            val seat = placed.getValue(step.id)
+            val toolId = step.planStepToolId
+                ?: return@filter stepLoop == null || seat.agent.loopTools().all { it.concurrentSafe }
+            seat.toolFor(toolId)?.concurrentSafe == true
         }.mapTo(mutableSetOf()) { it.id }
         stepSeats = placed
         return { one, other ->
@@ -1715,6 +1719,22 @@ internal class RosterHostedRun(
                 if (decided is PlanDecision.Stopped) locked { stoppedAt = decided }
             }
         }
+
+        override suspend fun reviewLoopCall(
+            step: Task.Step,
+            toolId: String,
+            arguments: JsonElement,
+        ): LoopCallDecision = asking.withLock {
+            stoppedAt?.let { return@withLock LoopCallDecision.Stop(it.reason) }
+            policy.planGate.reviewLoopCall(step, toolId, arguments).also { decided ->
+                if (decided is LoopCallDecision.Stop) locked { stoppedAt = PlanDecision.Stopped(decided.reason) }
+            }
+        }
+    }
+
+    /** What a tool-less step of this run loops under (AMPR-556), or null when it makes one call. */
+    private val stepLoop: StepLoopControls? = (policy.stepLoop as? StepLoop.Bounded)?.let { bounds ->
+        StepLoopControls(bounds = bounds, gate = stepGate, showingExternal = { shownExternal = true })
     }
 
     /**
@@ -1750,6 +1770,10 @@ internal class RosterHostedRun(
      * and every later step of the plan is skipped without being dispatched. Neither is a
      * fault, and recording one as a failure would put a fault in the trace that did not
      * happen. Anything else the check refused stays the failure the engine reported.
+     *
+     * A step that loops over its seat's tools (AMPR-556) runs each call under a check of its
+     * own, which asks [PlanGate.reviewLoopCall]. A stop there comes back as a Skipped step with
+     * the run already marked stopped by [stepGate].
      *
      * Of [priorResults], the step is handed the ones [resultsFor] keeps (AMPR-536), and
      * [readExternalContent] is raised for those alone: a result withheld from the step was
@@ -1788,6 +1812,7 @@ internal class RosterHostedRun(
                         priorResults = handed,
                         runRules = rulesFor(seat),
                         admissions = admissions,
+                        loop = stepLoop,
                     )
                 }
             }

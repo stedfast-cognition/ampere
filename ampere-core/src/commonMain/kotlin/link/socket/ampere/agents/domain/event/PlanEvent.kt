@@ -111,8 +111,10 @@ sealed interface PlanEvent : Event {
      * Published by `dispatchPlanStep` through the door of the seat that runs the step,
      * under that seat's run, for every step it admits: a [AdmissionRecord.Pass] and a
      * [AdmissionRecord.Resist] before the step's tool or model call, a [AdmissionRecord.Trip]
-     * before the step fails. One per step, between that step's [PlanStepStarted] and
-     * [PlanStepCompleted], matched on [stepId] within [planId] the same way they are. A
+     * before the step fails. They sit between that step's [PlanStepStarted] and
+     * [PlanStepCompleted], matched on [stepId] within [planId] the same way they are: one for
+     * a step that is one call, and for a step that loops over its seat's tools (AMPR-556) one
+     * more before each later turn and each tool call. A
      * tripped step's [PlanStepCompleted] carries the same rule on its
      * [StepOutcome.Failure.tripped].
      *

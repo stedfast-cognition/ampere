@@ -6,6 +6,9 @@ import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
 import com.aallam.openai.api.chat.Effort
+import com.aallam.openai.api.chat.Tool
+import com.aallam.openai.api.chat.ToolCall
+import com.aallam.openai.api.chat.ToolChoice
 import com.aallam.openai.api.core.FinishReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -26,10 +29,12 @@ import link.socket.ampere.agents.domain.routing.capability.CapabilityRequirement
 import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.utils.generateUUID
 import link.socket.ampere.api.model.TokenUsage
+import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.model.AIModel
 import link.socket.ampere.domain.ai.pricing.ProviderPricingCalculator
 import link.socket.ampere.domain.ai.provider.AIProvider_OpenAI
 import link.socket.ampere.domain.ai.provider.ProviderId
+import link.socket.ampere.domain.limits.numericValue
 import link.socket.ampere.domain.llm.LlmProvider
 import link.socket.ampere.domain.util.toClientModelId
 import link.socket.ampere.llm.BundledUpstreamLlmClient
@@ -79,6 +84,71 @@ data class LlmCallResult(
     val via: ProviderId? = null,
     val finishReason: String? = null,
 )
+
+/**
+ * What every turn of one conversation is sent under (AMPR-556): the configuration the relay
+ * resolved for its first turn, and the system message as it was rendered then. Holding both
+ * keeps a transcript with the provider that started it and keeps the cached prefix the same.
+ */
+internal class ConversationRoute(
+    internal val client: UpstreamLlmClient,
+    internal val configuration: AIConfiguration,
+    internal val systemPrompt: SystemPrompt,
+    internal val resolution: RoutingResolution.Success,
+    /** The context the relay resolved, with the seat, the floor and the window fit on it. */
+    internal val fittedContext: RoutingContext?,
+    /** The context the caller passed, which the call's record is filed under. */
+    internal val callerContext: RoutingContext?,
+) {
+
+    /**
+     * How much the resolved model can hold, input and output together, or null when the
+     * transport chooses the model and nobody here knows which.
+     */
+    val contextWindow: Int?
+        get() = configuration.takeUnless { resolution.transportChoosesModel }
+            ?.model?.limits?.token?.contextWindow?.numericValue
+            ?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
+
+    /** Whether the transport takes tools to this configuration's model and brings its calls back. */
+    suspend fun carriesTools(): Boolean = client.carriesTools(configuration)
+
+    override fun toString(): String = "${configuration.provider.id}/${configuration.model.name}"
+}
+
+/**
+ * One turn of a conversation with tools (AMPR-556).
+ *
+ * @property message What the model said, with its tool calls. The content may be null.
+ * @property finishReason Why it stopped; see [LlmCallResult.finishReason].
+ * @property inputTokens What the turn read, as reported or, failing that, as estimated.
+ * @property outputTokens What it wrote, likewise. An estimate counts the arguments of its calls.
+ */
+internal data class ConversationTurn(
+    val message: ChatMessage,
+    val finishReason: String?,
+    val inputTokens: Int,
+    val outputTokens: Int,
+) {
+
+    val toolCalls: List<ToolCall> get() = message.toolCalls.orEmpty()
+}
+
+/**
+ * [PromptTokenEstimator.estimateInputTokens] for whole messages (AMPR-556): the tool calls a
+ * message makes and the [tools] a request declares count as well as its text, because they are
+ * billed as input the same way.
+ */
+internal fun estimateRequestTokens(messages: List<ChatMessage>, tools: List<Tool> = emptyList()): Int =
+    PromptTokenEstimator.estimateInputTokens(messages.map { it.billedText() } + tools.map { it.billedText() })
+
+private fun ChatMessage.billedText(): String =
+    content.orEmpty() + toolCalls.orEmpty().filterIsInstance<ToolCall.Function>().joinToString("") { call ->
+        call.function.nameOrNull.orEmpty() + call.function.argumentsOrNull.orEmpty()
+    }
+
+private fun Tool.billedText(): String =
+    function.name + function.description.orEmpty() + function.parameters?.schema?.toString().orEmpty()
 
 /**
  * Centralized service for LLM interactions used by autonomous agents.
@@ -324,6 +394,124 @@ class AgentLLMService(
         val client = upstreamLlmClient
             ?: throw MissingUpstreamLlmClientException(agentConfiguration.agentDefinition.name)
 
+        val route = resolveRoute(client, systemPrompt, prompt, maxTokens, routingContext)
+        return answer(route, prompt, temperature, maxTokens)
+    }
+
+    /**
+     * One prompt answered in text under [route]: what [callDetailed] does once its route is
+     * settled, and what a step does that opened a conversation its transport cannot carry
+     * (AMPR-556), so that the route is resolved and recorded once either way.
+     */
+    internal suspend fun answer(
+        route: ConversationRoute,
+        prompt: String,
+        temperature: Double = DEFAULT_TEMPERATURE,
+        maxTokens: Int = DEFAULT_MAX_TOKENS,
+    ): LlmCallResult {
+        val exchange = exchange(
+            route = route,
+            messages = openingMessages(route.systemPrompt, prompt),
+            temperature = temperature,
+            maxTokens = maxTokens,
+        )
+
+        // A thinking model can spend the whole cap before it writes a word, so a reply with no
+        // text may be a cut-off one too (AMPR-564).
+        val text = exchange.completion.choices.firstOrNull()?.message?.content
+            ?: throw if (exchange.finishReason == FinishReason.Length.value) {
+                ReplyCutOffException(maxTokens)
+            } else {
+                IllegalStateException("No response from LLM")
+            }
+
+        return LlmCallResult(
+            text = text,
+            providerId = exchange.providerId,
+            modelId = exchange.modelId,
+            routingReason = exchange.routingReason,
+            latencyMs = exchange.latencyMs,
+            via = exchange.via,
+            finishReason = exchange.finishReason,
+        )
+    }
+
+    /**
+     * Settles everything about a conversation with tools that must not change between its
+     * turns (AMPR-556): the configuration the relay picks and the system message, both as
+     * [callDetailed] would settle them for the opening [prompt].
+     *
+     * Null when the call would go through a custom [LlmProvider], which takes text and
+     * returns text, or when there is no transport. Neither can carry a tool, and
+     * [ConversationRoute.carriesTools] says the same of a transport that does not.
+     */
+    internal suspend fun openConversation(
+        prompt: String,
+        systemMessage: String = DEFAULT_SYSTEM_MESSAGE,
+        maxTokens: Int = DEFAULT_MAX_TOKENS,
+        routingContext: RoutingContext? = null,
+    ): ConversationRoute? {
+        if (agentConfiguration.llmProvider != null) return null
+        val client = upstreamLlmClient ?: return null
+        return resolveRoute(client, applyActivePrompt(systemMessage), prompt, maxTokens, routingContext)
+    }
+
+    /**
+     * Makes one turn of a conversation with tools (AMPR-556), over the same provider-call
+     * pair, pricing, refusal and cancellation as [callDetailed].
+     *
+     * Returns the assistant's message as it came. A turn that calls tools normally has no
+     * text, so a reply with no content is not a failure here and the caller reads both.
+     *
+     * [tools] should be the same on every turn, the last included: a provider caches the
+     * tools ahead of the messages. [mayCallTools] false keeps them declared and tells the
+     * model to answer in text.
+     *
+     * @param messages The conversation after the system message, which [route] holds.
+     */
+    internal suspend fun converse(
+        route: ConversationRoute,
+        messages: List<ChatMessage>,
+        tools: List<Tool>,
+        maxTokens: Int = DEFAULT_MAX_TOKENS,
+        mayCallTools: Boolean = true,
+    ): ConversationTurn {
+        val sent = listOf(systemMessageOf(route.systemPrompt)) + messages
+        val exchange = exchange(
+            route = route,
+            messages = sent,
+            temperature = DEFAULT_TEMPERATURE,
+            maxTokens = maxTokens,
+            tools = tools,
+            toolChoice = if (mayCallTools) ToolChoice.Auto else ToolChoice.None,
+        )
+        val message = exchange.completion.choices.firstOrNull()?.message
+            ?: throw IllegalStateException("No response from LLM")
+        return ConversationTurn(
+            message = message,
+            finishReason = exchange.finishReason,
+            inputTokens = exchange.usage.inputTokens ?: estimateRequestTokens(sent, tools),
+            outputTokens = exchange.usage.outputTokens
+                ?: estimateRequestTokens(listOf(message)),
+        )
+    }
+
+    private fun systemMessageOf(systemPrompt: SystemPrompt): ChatMessage =
+        ChatMessage(role = ChatRole.System, content = systemPrompt.text)
+
+    private fun openingMessages(systemPrompt: SystemPrompt, prompt: String): List<ChatMessage> = listOf(
+        systemMessageOf(systemPrompt),
+        ChatMessage(role = ChatRole.User, content = prompt),
+    )
+
+    /** Picks the configuration a call opening with [prompt] is made under, and reads what serves it. */
+    private suspend fun resolveRoute(
+        client: UpstreamLlmClient,
+        systemPrompt: SystemPrompt,
+        prompt: String,
+        maxTokens: Int,
+        routingContext: RoutingContext?,
+    ): ConversationRoute {
         // Probe the bound local engine (if any) so the relay's on-device
         // availability gate (AMPR-207/225) can see whether Rung 0 is usable
         // right now. Never overwrites a caller-supplied localCapacity.
@@ -360,17 +548,6 @@ class AgentLLMService(
             } ?: RoutingContext(requirements = CapabilityRequirement(minRung = rung)).withProbedLocalCapacity()
         } ?: seatedRoutingContext?.withProbedLocalCapacity()
 
-        val messages = listOf(
-            ChatMessage(
-                role = ChatRole.System,
-                content = effectiveSystemMessage,
-            ),
-            ChatMessage(
-                role = ChatRole.User,
-                content = prompt,
-            ),
-        )
-
         // Context-window fit (AMPR-374). With an engine bound, a small-window model is a
         // candidate, and the relay can only keep a prompt that will not fit away from it
         // if the requirement says how much room the prompt needs. This service is the one
@@ -384,8 +561,8 @@ class AgentLLMService(
         // cannot: the estimate undercounts digit-dense text, and a prompt admitted on an
         // undercount is one the model refuses mid-call.
         val fittedRoutingContext = if (probedLocalCapacity != null && effectiveRoutingContext?.requirements != null) {
-            val inputTokens = dispatching?.countLocalTokens(messages)
-                ?: PromptTokenEstimator.estimateInputTokens(listOf(effectiveSystemMessage, prompt))
+            val inputTokens = dispatching?.countLocalTokens(openingMessages(systemPrompt, prompt))
+                ?: PromptTokenEstimator.estimateInputTokens(listOf(systemPrompt.text, prompt))
             effectiveRoutingContext.withContextWindowFit(tokensNeeded = inputTokens + maxTokens)
         } else {
             effectiveRoutingContext
@@ -413,6 +590,34 @@ class AgentLLMService(
                 bestAvailableRung = routingResolution.bestAvailableRung,
             )
         }
+        return ConversationRoute(
+            client = client,
+            configuration = effectiveConfig,
+            systemPrompt = systemPrompt,
+            resolution = routingResolution,
+            fittedContext = fittedRoutingContext,
+            callerContext = routingContext,
+        )
+    }
+
+    /**
+     * Sends one request under [route] and settles its record: the one place a model call is
+     * made, started and completed on the event stream, priced, and booked when it is refused
+     * or cancelled.
+     */
+    private suspend fun exchange(
+        route: ConversationRoute,
+        messages: List<ChatMessage>,
+        temperature: Double,
+        maxTokens: Int,
+        tools: List<Tool>? = null,
+        toolChoice: ToolChoice? = null,
+    ): Exchange {
+        val client = route.client
+        val effectiveConfig = route.configuration
+        val routingResolution = route.resolution
+        val routingContext = route.callerContext
+
         // The relay picked no model, so the configuration's ids are a placeholder until the
         // transport says what served (AMPR-503). Every row that would otherwise name them
         // carries this flag instead.
@@ -421,13 +626,13 @@ class AgentLLMService(
         // The route is read before the model: a configuration with backups settles which of
         // its configurations answers on the provider read, and the model, the wire id and the
         // record must all be that one's.
-        val route = effectiveConfig.provider.id
+        val routeId = effectiveConfig.provider.id
         val model = effectiveConfig.model
         // The record names the maker and the route apart (AMPR-436): a Claude call through
         // a gateway is Anthropic's model via that gateway, priced under Anthropic, and the
         // gateway's id never lands in `providerId`. Direct, the two are the same id and
         // `via` stays null, which leaves a direct call's record exactly as it was.
-        val resolved = attribution(route = route, model = model)
+        val resolved = attribution(route = routeId, model = model)
 
         val request = ChatCompletionRequest(
             // The route's own id for the model, which a gateway spells differently (AMPR-434).
@@ -439,14 +644,18 @@ class AgentLLMService(
             // and OpenAI deprecated it for `max_completion_tokens` on every model, so the
             // direct OpenAI route sends that instead (AMPR-501). Other routes keep
             // `max_tokens`: OpenRouter and Google's compatible endpoint document it.
-            maxTokens = maxTokens.takeUnless { route == AIProvider_OpenAI.id },
-            maxCompletionTokens = maxTokens.takeIf { route == AIProvider_OpenAI.id },
+            maxTokens = maxTokens.takeUnless { routeId == AIProvider_OpenAI.id },
+            maxCompletionTokens = maxTokens.takeIf { routeId == AIProvider_OpenAI.id },
             // A thinking model spends its output cap on thought first (AMPR-488).
-            reasoningEffort = ReasoningEffortPolicy.effortFor(
+            reasoningEffort = ReasoningEffortPolicy.wireEffortFor(
                 model = model,
                 maxTokens = maxTokens,
-                routingContext = fittedRoutingContext,
-            )?.let { Effort(ReasoningEffortPolicy.wireValue(it)) },
+                routingContext = route.fittedContext,
+                route = routeId,
+                carriesTools = !tools.isNullOrEmpty(),
+            )?.let(::Effort),
+            tools = tools,
+            toolChoice = toolChoice,
         )
 
         // The started row names the *resolved* configuration, and only can: it is
@@ -470,7 +679,7 @@ class AgentLLMService(
         var upstreamCompletion: UpstreamCompletion? = null
         val upstream = try {
             withContext(ioDispatcher) {
-                client.callWithPromptBoundary(request, effectiveConfig, systemPrompt)
+                client.callWithPromptBoundary(request, effectiveConfig, route.systemPrompt)
                     .also { upstreamCompletion = it }
             }
         } catch (cancellation: CancellationException) {
@@ -489,6 +698,7 @@ class AgentLLMService(
                         providerId = served.providerIdOr(resolved.providerId),
                         modelId = served.modelIdOr(model.name),
                         messages = messages,
+                        tools = tools,
                         completion = upstreamCompletion,
                     ),
                     success = false,
@@ -559,23 +769,15 @@ class AgentLLMService(
             finishReason = finishReason,
         )
 
-        // A thinking model can spend the whole cap before it writes a word, so a reply with no
-        // text may be a cut-off one too (AMPR-564).
-        val text = completion.choices.firstOrNull()?.message?.content
-            ?: throw if (finishReason == FinishReason.Length.value) {
-                ReplyCutOffException(maxTokens)
-            } else {
-                IllegalStateException("No response from LLM")
-            }
-
-        return LlmCallResult(
-            text = text,
+        return Exchange(
+            completion = completion,
             providerId = servedProviderId,
             modelId = servedModelId,
             routingReason = served?.routingReason ?: routingResolution.reason,
             latencyMs = latencyMs,
             via = servedVia,
             finishReason = finishReason,
+            usage = usage,
         )
     }
 
@@ -900,15 +1102,14 @@ class AgentLLMService(
         providerId: String,
         modelId: String,
         messages: List<ChatMessage>,
+        tools: List<Tool>?,
         completion: UpstreamCompletion?,
     ): TokenUsage {
         val reported = completion?.served?.usage
             ?: completion?.completion?.usage?.let(TokenUsageExtractor::fromOpenAiUsage)
         val usage = reported
             ?: TokenUsage(
-                inputTokens = PromptTokenEstimator.estimateInputTokens(
-                    messages.map { it.content.orEmpty() },
-                ),
+                inputTokens = estimateRequestTokens(messages, tools.orEmpty()),
                 outputTokens = 0,
             )
         val reportedCost = completion?.served?.estimatedCostUsd ?: usage.estimatedCost
@@ -961,6 +1162,18 @@ class AgentLLMService(
             val configuration = agentConfiguration.aiConfiguration
             attribution(route = configuration.provider.id, model = configuration.model)
         }.getOrDefault(Attribution(providerId = "custom", via = null))
+
+    /** One settled model call: the completion, and what the record says about it. */
+    private data class Exchange(
+        val completion: ChatCompletion,
+        val providerId: ProviderId,
+        val modelId: String,
+        val routingReason: String,
+        val latencyMs: Long,
+        val via: ProviderId?,
+        val finishReason: String?,
+        val usage: TokenUsage,
+    )
 
     /** A call's recorded maker and, when it was not the maker's own endpoint, its route. */
     private data class Attribution(

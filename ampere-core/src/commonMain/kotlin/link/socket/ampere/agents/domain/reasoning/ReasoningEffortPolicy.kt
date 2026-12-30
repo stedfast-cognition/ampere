@@ -4,6 +4,8 @@ import link.socket.ampere.agents.domain.routing.RoutingContext
 import link.socket.ampere.domain.ai.model.AIModel
 import link.socket.ampere.domain.ai.model.AIModelFeatures.RelativeReasoning
 import link.socket.ampere.domain.ai.model.AIModelFeatures.ThinkingLevel
+import link.socket.ampere.domain.ai.provider.AIProvider_OpenAI
+import link.socket.ampere.domain.ai.provider.ProviderId
 
 /**
  * The `reasoning_effort` one call sends, for a model that takes one from Ampere
@@ -30,10 +32,10 @@ import link.socket.ampere.domain.ai.model.AIModelFeatures.ThinkingLevel
  * Claude a changed effort can invalidate the cached prompt, on some models the
  * system prompt with it.
  *
- * `none` is never sent. OpenAI documents Chat Completions function calling on
- * GPT-5.5 onward only at effort `none`, so a `tools` request to those models
- * would need it. Ampere's own calls carry no `tools`, so nothing here depends on
- * that today.
+ * `none` is sent in one case (AMPR-556): a request with `tools` on the direct
+ * OpenAI route, to a model with a `defaultThinking`. OpenAI documents Chat
+ * Completions function calling on GPT-5.5 onward only at effort `none`, so there
+ * it overrides whatever the call or its seat asked for. See [wireEffortFor].
  *
  * The effort is the lower of two levels:
  *
@@ -60,6 +62,9 @@ internal object ReasoningEffortPolicy {
     /** The largest output cap that sends at most `medium`. */
     const val MEDIUM_EFFORT_MAX_TOKENS: Int = 8_000
 
+    /** The wire value that turns thinking off. No [ThinkingLevel] names it. */
+    const val NO_EFFORT: String = "none"
+
     /**
      * The effort for a call to [model] with [maxTokens] of output under
      * [routingContext], or null when the request should carry none: the model
@@ -74,6 +79,23 @@ internal object ReasoningEffortPolicy {
         val modelDefault = model.features.defaultThinking ?: return null
         val asked = askedLevel(routingContext) ?: modelDefault
         return minOf(asked, affordableLevel(maxTokens)).takeIf { it != ThinkingLevel.MINIMAL }
+    }
+
+    /**
+     * The `reasoning_effort` a request to [model] over [route] sends, or null to send none:
+     * [effortFor]'s level, except that a request with tools ([carriesTools]) which OpenAI
+     * would refuse at any effort sends [NO_EFFORT].
+     */
+    fun wireEffortFor(
+        model: AIModel,
+        maxTokens: Int,
+        routingContext: RoutingContext?,
+        route: ProviderId,
+        carriesTools: Boolean,
+    ): String? {
+        val refusesToolsWithEffort = route == AIProvider_OpenAI.id && model.features.defaultThinking != null
+        if (carriesTools && refusesToolsWithEffort) return NO_EFFORT
+        return effortFor(model, maxTokens, routingContext)?.let(::wireValue)
     }
 
     /** The wire value of [level]: every provider spells the levels in lower case. */

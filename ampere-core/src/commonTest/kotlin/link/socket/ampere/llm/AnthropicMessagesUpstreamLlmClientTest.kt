@@ -4,9 +4,13 @@ import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
 import com.aallam.openai.api.chat.Effort
+import com.aallam.openai.api.chat.FunctionCall
 import com.aallam.openai.api.chat.ImagePart
 import com.aallam.openai.api.chat.TextPart
 import com.aallam.openai.api.chat.Tool
+import com.aallam.openai.api.chat.ToolCall
+import com.aallam.openai.api.chat.ToolChoice
+import com.aallam.openai.api.chat.ToolId
 import com.aallam.openai.api.core.FinishReason
 import com.aallam.openai.api.core.Parameters
 import com.aallam.openai.api.core.Usage
@@ -40,8 +44,13 @@ import link.socket.ampere.agents.domain.reasoning.AgentLLMService
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.agent.bundled.WriteCodeAgent
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
+import link.socket.ampere.domain.ai.model.AIModel
 import link.socket.ampere.domain.ai.model.AIModel_Claude
+import link.socket.ampere.domain.ai.model.AIModel_Gemini
+import link.socket.ampere.domain.ai.model.AIModel_OpenAI
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.domain.ai.provider.AIProvider_Google
+import link.socket.ampere.domain.ai.provider.AIProvider_OpenAI
 import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
 import link.socket.ampere.llm.AnthropicMessagesUpstreamLlmClient.Companion.installBundledDefaults
 
@@ -195,13 +204,12 @@ class AnthropicMessagesUpstreamLlmClientTest {
     fun `a request it cannot carry whole is refused before anything is sent`() = runTest {
         val captured = Captured()
         val client = client(captured)
-        val tool = Tool.function(name = "look", description = "Looks.", parameters = Parameters.Empty)
         val image = ChatMessage(
             role = ChatRole.User,
             content = listOf(TextPart("What is this?"), ImagePart("https://example.com/a.png")),
         )
 
-        assertFailsWith<IllegalArgumentException> { client.call(request.copy(tools = listOf(tool)), direct) }
+        // A tool's result that names no call.
         assertFailsWith<IllegalArgumentException> {
             client.call(request.copy(messages = listOf(ChatMessage(role = ChatRole.Tool, content = "3"))), direct)
         }
@@ -212,7 +220,100 @@ class AnthropicMessagesUpstreamLlmClientTest {
         assertEquals(0, captured.calls)
     }
 
+    @Test
+    fun `tools and the calls and results of earlier turns are carried in this API's shape`() = runTest {
+        val captured = Captured()
+        fun call(id: String, arguments: String) = ToolCall.Function(ToolId(id), FunctionCall("look", arguments))
+
+        client(captured).callDetailed(
+            request.copy(
+                messages = listOf(
+                    ChatMessage(role = ChatRole.User, content = "Hello"),
+                    ChatMessage(
+                        role = ChatRole.Assistant,
+                        content = null as String?,
+                        toolCalls = listOf(call("t1", """{"at":"a"}"""), call("t2", "not json")),
+                    ),
+                    ChatMessage(role = ChatRole.Tool, content = "one", toolCallId = ToolId("t1")),
+                    ChatMessage(role = ChatRole.Tool, content = "two", toolCallId = ToolId("t2")),
+                ),
+                tools = listOf(
+                    Tool.function(
+                        name = "look",
+                        description = "Looks.",
+                        parameters = Parameters(Json.parseToJsonElement("""{"type":"object","properties":{}}""")),
+                    ),
+                ),
+                toolChoice = ToolChoice.None,
+            ),
+            direct,
+        )
+
+        assertEquals(
+            Json.parseToJsonElement(
+                """[{"name":"look","description":"Looks.","input_schema":{"type":"object","properties":{}}}]""",
+            ),
+            captured.sent["tools"],
+        )
+        assertEquals(Json.parseToJsonElement("""{"type":"none"}"""), captured.sent["tool_choice"])
+        assertEquals(
+            Json.parseToJsonElement(
+                """
+                [
+                  { "role": "user", "content": "Hello" },
+                  { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": "t1", "name": "look", "input": { "at": "a" } },
+                    { "type": "tool_use", "id": "t2", "name": "look", "input": {} }
+                  ] },
+                  { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "t1", "content": "one" },
+                    { "type": "tool_result", "tool_use_id": "t2", "content": "two" }
+                  ] }
+                ]
+                """.trimIndent(),
+            ),
+            captured.sent["messages"],
+        )
+    }
+
     // The reply.
+
+    @Test
+    fun `tool use blocks come back as tool calls`() = runTest {
+        val content = """
+            [
+              { "type": "thinking", "thinking": "Hm.", "signature": "s" },
+              { "type": "tool_use", "id": "t1", "name": "look", "input": { "at": "a" } }
+            ]
+        """.trimIndent()
+
+        val answered = client(body = reply(content = content, stopReason = "tool_use")).call(request, direct)
+        val choice = answered.choices.single()
+
+        assertNull(choice.message.content)
+        assertEquals(
+            listOf<ToolCall>(ToolCall.Function(ToolId("t1"), FunctionCall("look", """{"at":"a"}"""))),
+            choice.message.toolCalls,
+        )
+        assertEquals(FinishReason.ToolCalls, choice.finishReason)
+        assertNull(client().call(request, direct).choices.single().message.toolCalls)
+    }
+
+    @Test
+    fun `each bundled transport says which routes carry tools`() = runTest {
+        val openAi = AIConfiguration_Default(AIProvider_OpenAI, AIModel_OpenAI.GPT_6_Luna)
+        val gemini = AIConfiguration_Default(AIProvider_Google, AIModel_Gemini.Flash_3_8)
+
+        assertTrue(BundledUpstreamLlmClient.carriesTools(direct))
+        assertTrue(BundledUpstreamLlmClient.carriesTools(openAi))
+        assertFalse(BundledUpstreamLlmClient.carriesTools(gemini))
+
+        val gateway = OpenRouterUpstreamLlmClient()
+        fun routed(model: AIModel) = AIConfiguration_Default(AIProvider_OpenRouter, model)
+        assertTrue(gateway.carriesTools(routed(AIModel_OpenAI.GPT_6_Luna)))
+        assertFalse(gateway.carriesTools(routed(AIModel_Gemini.Flash_3_8)))
+        assertFalse(gateway.carriesTools(openAi))
+    }
 
     @Test
     fun `the text blocks are joined and thinking is skipped`() = runTest {

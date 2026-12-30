@@ -5,6 +5,10 @@ import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
+import com.aallam.openai.api.chat.FunctionCall
+import com.aallam.openai.api.chat.ToolCall
+import com.aallam.openai.api.chat.ToolChoice
+import com.aallam.openai.api.chat.ToolId
 import com.aallam.openai.api.core.FinishReason
 import com.aallam.openai.api.core.Usage
 import com.aallam.openai.api.model.ModelId
@@ -24,6 +28,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonArrayBuilder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -60,11 +65,17 @@ import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
  *   requires one;
  * - `reasoningEffort` becomes `output_config.effort`;
  * - `temperature` (at most 1, this API's limit), `top_p` and `stop` are carried
- *   when set.
+ *   when set;
+ * - each function in `tools` is declared under its own name with its parameters as
+ *   the `input_schema`, and `tool_choice` is carried when set (AMPR-556);
+ * - an assistant message's tool calls become `tool_use` blocks after its text, and
+ *   the tool messages answering them become `tool_result` blocks of one user
+ *   message, because this API wants every answer in the message after the calls.
  *
  * The reply:
  * - the `text` blocks joined are the message's content, and `thinking` blocks
  *   are skipped. No `text` block at all leaves the content null;
+ * - each `tool_use` block becomes one of the message's tool calls;
  * - `stop_reason` becomes the finish reason of the same meaning. `refusal`
  *   becomes `content_filter`: the model declined this one prompt, in an
  *   HTTP 200, which is not an [UpstreamRefusal] of the account;
@@ -84,9 +95,11 @@ import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
  *
  * ## What it does not carry
  *
- * Streaming and tool use. A request that offers tools, or has a message this
- * class cannot translate (a tool's result, an image), throws before anything is
- * sent, rather than reaching the model with a part missing.
+ * Streaming, and the thinking of an earlier turn: the [ChatMessage] a caller sends
+ * back has no place for a `thinking` block, so a replayed tool call goes without the
+ * one it came with. A message this class cannot translate (an image, a tool's result
+ * that names no call) throws before anything is sent, rather than reaching the model
+ * with a part missing.
  *
  * [BundledUpstreamLlmClient] sends its Anthropic calls through this class. Used
  * directly, it carries configurations on the `anthropic` route only; any other
@@ -121,6 +134,9 @@ class AnthropicMessagesUpstreamLlmClient(
         configuration: AIConfiguration,
         systemPrompt: SystemPrompt,
     ): UpstreamCompletion = send(request, configuration, boundary = systemPrompt)
+
+    override suspend fun carriesTools(configuration: AIConfiguration): Boolean =
+        configuration.provider.id == AIProvider_Anthropic.id
 
     private suspend fun send(
         request: ChatCompletionRequest,
@@ -161,7 +177,11 @@ class AnthropicMessagesUpstreamLlmClient(
             choices = listOf(
                 ChatChoice(
                     index = 0,
-                    message = ChatMessage(role = ChatRole.Assistant, content = replyText(envelope)),
+                    message = ChatMessage(
+                        role = ChatRole.Assistant,
+                        content = replyText(envelope),
+                        toolCalls = replyToolCalls(envelope),
+                    ),
                     finishReason = envelope.string("stop_reason")?.let(::finishReason),
                 ),
             ),
@@ -204,6 +224,9 @@ class AnthropicMessagesUpstreamLlmClient(
 
         private val MessagesJson = Json { ignoreUnknownKeys = true }
 
+        /** What a function that declares no parameters is offered with: the API requires a schema. */
+        private val EMPTY_SCHEMA = buildJsonObject { put("type", "object") }
+
         /**
          * What the openai-client does for the bundled client's other providers. An
          * engine left to its own defaults gives up on a silent socket within seconds,
@@ -221,9 +244,6 @@ class AnthropicMessagesUpstreamLlmClient(
         }
 
         private fun requestBody(request: ChatCompletionRequest, boundary: SystemPrompt?): JsonObject {
-            require(request.tools.isNullOrEmpty()) {
-                "AnthropicMessagesUpstreamLlmClient does not carry tools"
-            }
             val (system, conversation) = request.messages.partition { it.isSystem() }
 
             return buildJsonObject {
@@ -234,13 +254,9 @@ class AnthropicMessagesUpstreamLlmClient(
                 )
                 putSystem(text = system.joinToString("\n") { it.content.orEmpty() }, boundary = boundary)
                 putJsonArray("messages") {
-                    conversation.forEach { message ->
-                        addJsonObject {
-                            put("role", message.conversationRole())
-                            put("content", message.content.orEmpty())
-                        }
-                    }
+                    addConversation(conversation)
                 }
+                putTools(request)
                 request.reasoningEffort?.let { effort ->
                     putJsonObject("output_config") { put("effort", effort.id) }
                 }
@@ -285,12 +301,99 @@ class AnthropicMessagesUpstreamLlmClient(
 
         private fun ChatMessage.isSystem(): Boolean = role == ChatRole.System || role.role == DEVELOPER_ROLE
 
-        private fun ChatMessage.conversationRole(): String {
-            require((role == ChatRole.User || role == ChatRole.Assistant) && toolCalls.isNullOrEmpty()) {
-                "AnthropicMessagesUpstreamLlmClient does not carry tool messages; got role '${role.role}'"
+        /** The conversation in this API's shape, with each run of tool messages as one user message. */
+        private fun JsonArrayBuilder.addConversation(conversation: List<ChatMessage>) {
+            var index = 0
+            while (index < conversation.size) {
+                val message = conversation[index]
+                if (message.role != ChatRole.Tool) {
+                    addMessage(message)
+                    index++
+                    continue
+                }
+                val results = conversation.drop(index).takeWhile { it.role == ChatRole.Tool }
+                addJsonObject {
+                    put("role", ChatRole.User.role)
+                    putJsonArray("content") { results.forEach { addToolResult(it) } }
+                }
+                index += results.size
             }
-            return role.role
         }
+
+        private fun JsonArrayBuilder.addMessage(message: ChatMessage) {
+            val role = message.role
+            val calls = message.toolCalls.orEmpty()
+            require(role == ChatRole.Assistant || (role == ChatRole.User && calls.isEmpty())) {
+                "AnthropicMessagesUpstreamLlmClient cannot carry this message; got role '${role.role}'"
+            }
+            addJsonObject {
+                put("role", role.role)
+                if (calls.isEmpty()) {
+                    put("content", message.content.orEmpty())
+                    return@addJsonObject
+                }
+                putJsonArray("content") {
+                    // The API refuses a blank text block, and a turn that only calls tools has no text.
+                    message.content?.takeIf { it.isNotBlank() }?.let { text ->
+                        addJsonObject {
+                            put("type", "text")
+                            put("text", text)
+                        }
+                    }
+                    calls.forEach { addToolUse(it) }
+                }
+            }
+        }
+
+        private fun JsonArrayBuilder.addToolUse(call: ToolCall) {
+            require(call is ToolCall.Function) { "AnthropicMessagesUpstreamLlmClient carries function calls only" }
+            addJsonObject {
+                put("type", "tool_use")
+                put("id", call.id.id)
+                put("name", call.function.name)
+                // `input` has to be an object, and arguments the model wrote need not be one.
+                put("input", call.function.argumentsOrNull?.let(::objectOrNull) ?: JsonObject(emptyMap()))
+            }
+        }
+
+        private fun JsonArrayBuilder.addToolResult(message: ChatMessage) {
+            val answers = requireNotNull(message.toolCallId) {
+                "AnthropicMessagesUpstreamLlmClient cannot carry a tool message that names no call"
+            }
+            addJsonObject {
+                put("type", "tool_result")
+                put("tool_use_id", answers.id)
+                put("content", message.content.orEmpty())
+            }
+        }
+
+        private fun JsonObjectBuilder.putTools(request: ChatCompletionRequest) {
+            val tools = request.tools?.takeIf { it.isNotEmpty() } ?: return
+            putJsonArray("tools") {
+                tools.forEach { tool ->
+                    addJsonObject {
+                        put("name", tool.function.name)
+                        tool.function.description?.let { put("description", it) }
+                        put("input_schema", tool.function.parameters?.schema ?: EMPTY_SCHEMA)
+                    }
+                }
+            }
+            request.toolChoice?.let { choice ->
+                putJsonObject("tool_choice") {
+                    when (choice) {
+                        is ToolChoice.Named -> {
+                            put("type", "tool")
+                            choice.function?.name?.let { put("name", it) }
+                        }
+                        // `required` is the one mode this API has another word for.
+                        is ToolChoice.Mode -> put("type", if (choice.value == "required") "any" else choice.value)
+                    }
+                }
+            }
+        }
+
+        private fun objectOrNull(text: String): JsonObject? =
+            runCatching { MessagesJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
 
         /** The `text` blocks joined as they are, or null when the reply has none. */
         private fun replyText(envelope: JsonObject): String? =
@@ -300,6 +403,22 @@ class AnthropicMessagesUpstreamLlmClient(
                 ?.mapNotNull { it.string("text") }
                 ?.takeIf { it.isNotEmpty() }
                 ?.joinToString("")
+
+        /** The `tool_use` blocks as tool calls, or null when the reply makes none. */
+        private fun replyToolCalls(envelope: JsonObject): List<ToolCall>? =
+            (envelope["content"] as? JsonArray)
+                ?.mapNotNull { it as? JsonObject }
+                ?.filter { it.string("type") == "tool_use" }
+                ?.map { block ->
+                    ToolCall.Function(
+                        id = ToolId(block.string("id").orEmpty()),
+                        function = FunctionCall(
+                            nameOrNull = block.string("name"),
+                            argumentsOrNull = (block["input"] ?: JsonObject(emptyMap())).toString(),
+                        ),
+                    )
+                }
+                ?.takeIf { it.isNotEmpty() }
 
         /** A reason with no counterpart keeps its own name rather than passing for a finished reply. */
         private fun finishReason(stopReason: String): FinishReason = when (stopReason) {
