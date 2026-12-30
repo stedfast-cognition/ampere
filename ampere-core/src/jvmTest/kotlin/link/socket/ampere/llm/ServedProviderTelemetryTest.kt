@@ -6,12 +6,14 @@ import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
+import com.aallam.openai.api.core.FinishReason
 import com.aallam.openai.api.core.Usage
 import com.aallam.openai.api.model.ModelId
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -214,6 +216,28 @@ class ServedProviderTelemetryTest {
         assertEquals(0.0207, assertNotNull(usage.estimatedCost), absoluteTolerance = 0.0000001)
     }
 
+    @Test
+    fun `a reply cut off at its cap is a success that records its finish reason`() = runTest {
+        serviceWith(CallOnlyClient(response = "cut o", finishReason = FinishReason.Length))
+            .call(prompt = "Hello", routingContext = routingContext())
+
+        val completed = assertSingleCompleted()
+        assertTrue(completed.success)
+        assertEquals("length", completed.finishReason)
+    }
+
+    @Test
+    fun `a completion stored before the finish reason existed still decodes`() = runTest {
+        serviceWith(CallOnlyClient(response = "answer")).call(prompt = "Hello", routingContext = routingContext())
+        val unstated = assertSingleCompleted()
+
+        // A transport that states no reason writes the row as it was before the field existed.
+        val stored = DEFAULT_JSON.encodeToString(Event.serializer(), unstated)
+        assertFalse("finishReason" in stored, stored)
+        assertEquals(unstated, DEFAULT_JSON.decodeFromString(Event.serializer(), stored))
+        assertNull(unstated.finishReason)
+    }
+
     private fun serviceWith(client: UpstreamLlmClient): AgentLLMService = AgentLLMService(
         agentConfiguration = AgentConfiguration(
             agentDefinition = WriteCodeAgent,
@@ -246,11 +270,12 @@ class ServedProviderTelemetryTest {
     private class CallOnlyClient(
         private val response: String,
         private val responseUsage: Usage? = null,
+        private val finishReason: FinishReason? = null,
     ) : UpstreamLlmClient {
         override suspend fun call(
             request: ChatCompletionRequest,
             configuration: AIConfiguration,
-        ): ChatCompletion = completion(response, configuration.model.name, responseUsage)
+        ): ChatCompletion = completion(response, configuration.model.name, responseUsage, finishReason)
     }
 
     /** A consumer's proxy that routes server-side and says so. */
@@ -278,6 +303,7 @@ class ServedProviderTelemetryTest {
             text: String,
             modelName: String,
             usage: Usage?,
+            finishReason: FinishReason? = null,
         ): ChatCompletion = ChatCompletion(
             id = "served-telemetry-test",
             created = 0L,
@@ -286,6 +312,7 @@ class ServedProviderTelemetryTest {
                 ChatChoice(
                     index = 0,
                     message = ChatMessage(role = ChatRole.Assistant, content = text),
+                    finishReason = finishReason,
                 ),
             ),
             usage = usage,

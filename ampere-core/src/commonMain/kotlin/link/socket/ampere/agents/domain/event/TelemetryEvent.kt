@@ -163,6 +163,17 @@ data class ProviderCallCompletedEvent(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val seat: String? = null,
+    /**
+     * Why the model stopped writing, in the transport's words for it (AMPR-564): `stop` for a
+     * reply that ended by itself, `length` for one cut off at its output cap. A cut-off call
+     * is still a [success], because the provider answered. Null when the call produced no
+     * reply, or the transport did not say.
+     *
+     * Never encoded while null, so a call with none is stored byte-identical to one written
+     * before this field existed.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val finishReason: String? = null,
 ) : TelemetryEvent {
 
     override val eventType: EventType = EVENT_TYPE

@@ -6,6 +6,7 @@ import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
 import com.aallam.openai.api.chat.Effort
+import com.aallam.openai.api.core.FinishReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -63,6 +64,9 @@ import link.socket.ampere.util.logWith
  * @property via The route the call travelled when that was not the maker's own
  *   endpoint — a gateway such as `openrouter` (AMPR-436). Null means direct or
  *   not stated.
+ * @property finishReason Why the model stopped writing, as the transport reported it:
+ *   `stop`, or `length` for a reply cut off at its output cap (AMPR-564). Null means
+ *   not stated.
  */
 data class LlmCallResult(
     val text: String,
@@ -71,6 +75,7 @@ data class LlmCallResult(
     val routingReason: String,
     val latencyMs: Long,
     val via: ProviderId? = null,
+    val finishReason: String? = null,
 )
 
 /**
@@ -477,6 +482,7 @@ class AgentLLMService(
                     servedRoutingReason = served?.routingReason,
                     via = served.viaOr(resolved.via),
                     transportChoosesModel = transportChoosesModel && served == null,
+                    finishReason = upstreamCompletion?.completion?.finishReason(),
                 )
             }
             throw cancellation
@@ -503,6 +509,7 @@ class AgentLLMService(
         val servedModelId = served.modelIdOr(model.name)
         val servedVia = served.viaOr(resolved.via)
         val latencyMs = served?.latencyMs ?: elapsedMillisSince(startedAt)
+        val finishReason = completion.finishReason()
 
         // Log token usage for monitoring
         completion.usage?.let { usage ->
@@ -532,10 +539,17 @@ class AgentLLMService(
             servedRoutingReason = served?.routingReason,
             via = servedVia,
             transportChoosesModel = transportChoosesModel && served == null,
+            finishReason = finishReason,
         )
 
+        // A thinking model can spend the whole cap before it writes a word, so a reply with no
+        // text may be a cut-off one too (AMPR-564).
         val text = completion.choices.firstOrNull()?.message?.content
-            ?: throw IllegalStateException("No response from LLM")
+            ?: throw if (finishReason == FinishReason.Length.value) {
+                ReplyCutOffException(maxTokens)
+            } else {
+                IllegalStateException("No response from LLM")
+            }
 
         return LlmCallResult(
             text = text,
@@ -544,6 +558,7 @@ class AgentLLMService(
             routingReason = served?.routingReason ?: routingResolution.reason,
             latencyMs = latencyMs,
             via = servedVia,
+            finishReason = finishReason,
         )
     }
 
@@ -566,7 +581,7 @@ class AgentLLMService(
         maxTokens: Int = DEFAULT_MAX_TOKENS,
         routingContext: RoutingContext? = null,
     ): LLMJsonResponse {
-        val rawResponse = call(
+        val result = callDetailed(
             prompt = prompt,
             systemMessage = systemMessage,
             temperature = temperature,
@@ -574,8 +589,8 @@ class AgentLLMService(
             routingContext = routingContext,
         )
 
-        val cleanedResponse = LLMResponseParser.cleanJsonResponse(rawResponse)
-        return LLMJsonResponse(cleanedResponse)
+        val cleanedResponse = LLMResponseParser.cleanJsonResponse(result.text)
+        return LLMJsonResponse(rawJson = cleanedResponse, finishReason = result.finishReason)
     }
 
     /**
@@ -753,6 +768,7 @@ class AgentLLMService(
         via: ProviderId?,
         transportChoosesModel: Boolean = false,
         refusal: UpstreamRefusal? = null,
+        finishReason: String? = null,
     ) {
         val publishingAgentId = eventApi?.agentId ?: return
         val completedAt = Clock.System.now()
@@ -776,12 +792,15 @@ class AgentLLMService(
                     transportChoosesModel = transportChoosesModel,
                     refusal = refusal,
                     seat = seat,
+                    finishReason = finishReason,
                 ),
                 causedBy = causedBy,
                 runId = routingContext?.workflowId,
             )
         }
     }
+
+    private fun ChatCompletion.finishReason(): String? = choices.firstOrNull()?.finishReason?.value
 
     /**
      * The provider that served the call, or the one the request named when the
@@ -961,8 +980,24 @@ class AgentLLMService(
  * Wrapper for a parsed LLM JSON response with convenient accessors.
  *
  * @property rawJson The cleaned JSON string
+ * @property finishReason Why the model stopped writing; see [LlmCallResult.finishReason]
  */
-class LLMJsonResponse(val rawJson: String) {
+class LLMJsonResponse(
+    val rawJson: String,
+    val finishReason: String? = null,
+) {
+
+    /**
+     * What [parse] makes of [rawJson]. When it throws and the reply was cut off, the throw is a
+     * [ReplyCutOffException] naming [maxTokens], the cap the call was made with: the parser's
+     * own complaint describes where the text stopped, not why.
+     */
+    internal inline fun <T> parseOrCutOff(maxTokens: Int, parse: (String) -> T): T =
+        try {
+            parse(rawJson)
+        } catch (e: Exception) {
+            throw if (finishReason == FinishReason.Length.value) ReplyCutOffException(maxTokens, e) else e
+        }
 
     /**
      * Parses the response as a JsonObject.
@@ -988,3 +1023,12 @@ class LLMJsonResponse(val rawJson: String) {
      */
     fun asArrayOrNull(): JsonArray? = runCatching { asArray() }.getOrNull()
 }
+
+/**
+ * A reply the model did not finish, because it reached the call's output cap of [maxTokens]
+ * (AMPR-564). Raised only when what did arrive could not be used.
+ */
+internal class ReplyCutOffException(
+    val maxTokens: Int,
+    cause: Throwable? = null,
+) : IllegalStateException("the reply was cut off at its cap of $maxTokens tokens", cause)
