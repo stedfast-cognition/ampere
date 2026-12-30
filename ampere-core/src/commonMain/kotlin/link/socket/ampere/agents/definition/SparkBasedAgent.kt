@@ -103,6 +103,7 @@ import link.socket.ampere.util.runBlockingCompat
  * @param _memoryService Optional memory service for knowledge persistence
  * @param _aiConfiguration Optional AI configuration (uses default if not provided)
  * @param _cognitiveConfig Cognitive-loop configuration, notably the phase-spark switches
+ *   and the output budgets of the loop's own model calls
  */
 @Serializable
 open class SparkBasedAgent<S : AgentState>(
@@ -667,6 +668,7 @@ open class SparkBasedAgent<S : AgentState>(
             reasoning.callLLM(
                 prompt = buildReasoningStepPrompt(description, parentTask, priorResults),
                 phase = CognitivePhase.EXECUTE,
+                maxTokens = agentConfiguration.cognitiveConfig.outputBudgets.reasoningStep,
             ).trim()
         } catch (e: CancellationException) {
             throw e

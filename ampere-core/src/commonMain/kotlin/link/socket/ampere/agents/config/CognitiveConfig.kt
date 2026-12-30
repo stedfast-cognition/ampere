@@ -10,7 +10,58 @@ import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 data class CognitiveConfig(
     val phaseSparks: PhaseSparkConfig = PhaseSparkConfig(),
     val reasoningSteps: ReasoningStepConfig = ReasoningStepConfig(),
+    val outputBudgets: OutputBudgets = OutputBudgets(),
 )
+
+/**
+ * The most output tokens each of the loop's own model calls may produce (AMPR-546).
+ *
+ * A budget shapes one call. It is not a quota: nothing is counted across calls and
+ * reaching one ends no run, only the reply that reached it. `RunQuotas` is what ends a
+ * hosted run.
+ *
+ * **A larger budget also raises the reasoning effort** a thinking model is sent, because
+ * the effort a call gets is bounded by the output its cap affords: at most `low` up to
+ * 2,000 tokens, at most `medium` up to 8,000, and up to `high` above that. Raise a budget
+ * because the answer itself is longer (a plan of many steps), never to make room for
+ * thinking: the model spends the cap on thought first, and the call costs more on every
+ * model it might route to.
+ *
+ * The calls that fill in a tool's parameters are not budgeted here; each tool's
+ * `ParameterStrategy.maxTokens` caps its own.
+ *
+ * @property perceive Caps the PERCEIVE call, which returns a few short insights.
+ * @property plan Caps the PLAN call. The reply is JSON, and one that does not parse, as
+ *   when it is cut off at its cap, becomes the one-step fallback plan. An agent that plans
+ *   many steps, or states long tool arguments inline, may need more than the default.
+ * @property learn Caps the LEARN call that extracts knowledge from outcomes.
+ * @property reasoningStep Caps the EXECUTE call that carries out a plan step nominating no
+ *   tool. Its text is the step's result, so it is the largest of the four.
+ */
+@Serializable
+data class OutputBudgets(
+    val perceive: Int = DEFAULT_PERCEIVE,
+    val plan: Int = DEFAULT_PLAN,
+    val learn: Int = DEFAULT_LEARN,
+    val reasoningStep: Int = DEFAULT_REASONING_STEP,
+) {
+
+    init {
+        require(perceive > 0) { "the perceive output budget is at least one token; got $perceive" }
+        require(plan > 0) { "the plan output budget is at least one token; got $plan" }
+        require(learn > 0) { "the learn output budget is at least one token; got $learn" }
+        require(reasoningStep > 0) {
+            "the reasoningStep output budget is at least one token; got $reasoningStep"
+        }
+    }
+
+    companion object {
+        const val DEFAULT_PERCEIVE: Int = 500
+        const val DEFAULT_PLAN: Int = 1000
+        const val DEFAULT_LEARN: Int = 1000
+        const val DEFAULT_REASONING_STEP: Int = 4000
+    }
+}
 
 /**
  * Configuration for the plan steps that nominate no tool (AMPR-407).

@@ -2,6 +2,7 @@ package link.socket.ampere.agents.domain.reasoning
 
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import link.socket.ampere.agents.config.OutputBudgets
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.outcome.Outcome
@@ -35,9 +36,12 @@ import link.socket.ampere.agents.execution.tools.Tool
  * ```
  *
  * @property llmService The LLM service for generating insights
+ * @property maxTokens The output cap of the PERCEIVE call; an agent's comes from its
+ *   [OutputBudgets]
  */
 class PerceptionEvaluator(
     private val llmService: AgentLLMService,
+    private val maxTokens: Int = OutputBudgets.DEFAULT_PERCEIVE,
 ) {
 
     /**
@@ -75,7 +79,7 @@ class PerceptionEvaluator(
             val jsonResponse = llmService.callForJson(
                 prompt = prompt,
                 systemMessage = PERCEPTION_SYSTEM_MESSAGE,
-                maxTokens = 500,
+                maxTokens = maxTokens,
                 routingContext = RoutingContext(
                     phase = CognitivePhase.PERCEIVE,
                     agentId = llmService.agentId,

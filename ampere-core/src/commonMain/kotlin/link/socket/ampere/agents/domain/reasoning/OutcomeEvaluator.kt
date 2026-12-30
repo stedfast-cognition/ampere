@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import link.socket.ampere.agents.config.OutputBudgets
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.knowledge.Knowledge
@@ -42,9 +43,12 @@ import link.socket.ampere.util.logWith
  * ```
  *
  * @property llmService The LLM service for generating insights
+ * @property maxTokens The output cap of the LEARN call; an agent's comes from its
+ *   [OutputBudgets]
  */
 class OutcomeEvaluator(
     private val llmService: AgentLLMService,
+    private val maxTokens: Int = OutputBudgets.DEFAULT_LEARN,
 ) {
     private val logger: Logger = logWith("OutcomeEvaluator")
 
@@ -97,7 +101,7 @@ class OutcomeEvaluator(
             val jsonResponse = llmService.callForJson(
                 prompt = prompt,
                 systemMessage = EVALUATION_SYSTEM_MESSAGE,
-                maxTokens = 1000,
+                maxTokens = maxTokens,
                 routingContext = RoutingContext(
                     phase = CognitivePhase.LEARN,
                     agentId = llmService.agentId,

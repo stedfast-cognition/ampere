@@ -4,6 +4,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.config.AgentConfiguration
+import link.socket.ampere.agents.config.OutputBudgets
 import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.SystemPrompt
@@ -96,9 +97,15 @@ class AgentReasoning private constructor(
             activeSystemPromptProvider = activeSystemPromptProvider,
         )
     }
-    private val perceptionEvaluator: PerceptionEvaluator? = llmService?.let { PerceptionEvaluator(it) }
-    private val planGenerator: PlanGenerator? = llmService?.let { PlanGenerator(it) }
-    private val outcomeEvaluator: OutcomeEvaluator? = llmService?.let { OutcomeEvaluator(it) }
+
+    // AMPR-546: the phase calls are capped by the agent's configuration, not by the services.
+    private val outputBudgets: OutputBudgets = config?.cognitiveConfig?.outputBudgets ?: OutputBudgets()
+    private val perceptionEvaluator: PerceptionEvaluator? =
+        llmService?.let { PerceptionEvaluator(it, maxTokens = outputBudgets.perceive) }
+    private val planGenerator: PlanGenerator? =
+        llmService?.let { PlanGenerator(it, maxTokens = outputBudgets.plan) }
+    private val outcomeEvaluator: OutcomeEvaluator? =
+        llmService?.let { OutcomeEvaluator(it, maxTokens = outputBudgets.learn) }
 
     // AMPR-389: Execute publishes its own steps. The door and the run are the two things
     // the executor needs to do that; without a door it stays silent, as before.
@@ -381,12 +388,16 @@ class AgentReasoning private constructor(
      *   `UNKNOWN`. Supplying it here tags the call the same way the phase-aware
      *   reasoning entry points do, without dropping to [AgentLLMService] directly.
      *   Null keeps today's behaviour.
+     * @param maxTokens The most output tokens this call may produce (AMPR-546). A
+     *   reasoning step passes its agent's [OutputBudgets.reasoningStep]; the default is
+     *   the service's own.
      */
     suspend fun callLLM(
         prompt: String,
         systemMessage: String? = null,
         requirements: CapabilityRequirement? = null,
         phase: CognitivePhase? = null,
+        maxTokens: Int = AgentLLMService.DEFAULT_MAX_TOKENS,
     ): String {
         // Use mock response if available
         mockResponses?.llmCall?.let { call ->
@@ -396,6 +407,7 @@ class AgentReasoning private constructor(
         return llmService?.call(
             prompt = prompt,
             systemMessage = systemMessage ?: "You are a ${settings.agentRole} agent.",
+            maxTokens = maxTokens,
             routingContext = routingContext(requirements, phase),
         ) ?: throw IllegalStateException("No LLM service configured")
     }
