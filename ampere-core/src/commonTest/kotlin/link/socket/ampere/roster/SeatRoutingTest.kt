@@ -16,6 +16,7 @@ import link.socket.ampere.agents.domain.routing.ExecutionTags
 import link.socket.ampere.agents.domain.routing.RelayConfig
 import link.socket.ampere.agents.domain.routing.RoutingContext
 import link.socket.ampere.agents.domain.routing.RoutingRule
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRequirement
 import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
 import link.socket.ampere.agents.domain.task.EffortLevel
 import link.socket.ampere.agents.domain.task.ExecutionAssignment
@@ -120,6 +121,106 @@ class SeatRoutingTest {
         val modelOnly = clerk.copy(execution = ExecutionAssignment(model = bigModel))
 
         assertNull(RoutingContext().withSeat(modelOnly).preferredReasoning)
+    }
+
+    @Test
+    fun `a phase's model replaces the seat's on that phase only`() {
+        val seat = scout.copy(
+            phases = mapOf(CognitivePhase.PERCEIVE to PhaseExecution(ExecutionAssignment(model = "the-small-one"))),
+        )
+
+        assertEquals(
+            setOf(ExecutionTags.model("the-small-one"), ExecutionTags.effort(EffortLevel.HIGH)),
+            RoutingContext(phase = CognitivePhase.PERCEIVE).withSeat(seat).tags,
+            "the phase names no effort and keeps the seat's",
+        )
+        (CognitivePhase.entries - CognitivePhase.PERCEIVE + null).forEach { phase ->
+            val call = RoutingContext(phase = phase)
+            assertEquals(call.withSeat(scout), call.withSeat(seat), "$phase")
+        }
+    }
+
+    @Test
+    fun `a phase that declares only an effort keeps the seat's model`() {
+        val seat = scout.copy(
+            phases = mapOf(CognitivePhase.LEARN to PhaseExecution(ExecutionAssignment(effort = EffortLevel.LOW))),
+        )
+
+        val tagged = RoutingContext(phase = CognitivePhase.LEARN).withSeat(seat)
+
+        assertEquals(setOf(ExecutionTags.model(bigModel), ExecutionTags.effort(EffortLevel.LOW)), tagged.tags)
+        assertEquals(RelativeReasoning.LOW, tagged.preferredReasoning)
+    }
+
+    @Test
+    fun `a phase's assignment needs none on the seat and a floor-only phase adds none`() {
+        val seat = clerk.copy(
+            phases = mapOf(
+                CognitivePhase.PLAN to PhaseExecution(ExecutionAssignment(model = bigModel)),
+                CognitivePhase.PERCEIVE to PhaseExecution(minimumRung = CapabilityRung.ONE),
+            ),
+        )
+        val perceive = RoutingContext(phase = CognitivePhase.PERCEIVE)
+
+        assertEquals(
+            setOf(ExecutionTags.model(bigModel)),
+            RoutingContext(phase = CognitivePhase.PLAN).withSeat(seat).tags,
+        )
+        assertEquals(perceive, perceive.withSeat(seat))
+    }
+
+    @Test
+    fun `a call's floor is its phase's when declared and the role's otherwise`() = runTest {
+        val seat = clerk.copy(
+            minimumRung = CapabilityRung.THREE,
+            phases = mapOf(
+                CognitivePhase.PERCEIVE to PhaseExecution(minimumRung = CapabilityRung.ONE),
+                CognitivePhase.PLAN to PhaseExecution(minimumRung = CapabilityRung.FOUR),
+            ),
+        )
+
+        suspend fun floorOf(phase: CognitivePhase?) = contextSeenByTheRelayFrom(
+            seat = seat,
+            routingContext = RoutingContext(phase = phase),
+            minimumRung = CapabilityRung.THREE,
+        )?.requirements?.minRung
+
+        assertEquals(CapabilityRung.ONE, floorOf(CognitivePhase.PERCEIVE), "declared, so honoured though lower")
+        assertEquals(CapabilityRung.FOUR, floorOf(CognitivePhase.PLAN))
+        assertEquals(CapabilityRung.THREE, floorOf(CognitivePhase.EXECUTE))
+        assertEquals(CapabilityRung.THREE, floorOf(null))
+    }
+
+    @Test
+    fun `a call-site floor above a phase's stands and one below it lowers nothing`() = runTest {
+        val seat = clerk.copy(
+            minimumRung = CapabilityRung.FOUR,
+            phases = mapOf(CognitivePhase.EXECUTE to PhaseExecution(minimumRung = CapabilityRung.TWO)),
+        )
+
+        suspend fun floorUnder(callSite: CapabilityRung) = contextSeenByTheRelayFrom(
+            seat = seat,
+            routingContext = RoutingContext(
+                phase = CognitivePhase.EXECUTE,
+                requirements = CapabilityRequirement(minRung = callSite),
+            ),
+            minimumRung = CapabilityRung.FOUR,
+        )?.requirements?.minRung
+
+        assertEquals(CapabilityRung.THREE, floorUnder(CapabilityRung.THREE))
+        assertEquals(CapabilityRung.TWO, floorUnder(CapabilityRung.ONE))
+    }
+
+    @Test
+    fun `a role's floor and its agent's compose as the stricter`() = runTest {
+        suspend fun floorOf(role: CapabilityRung, agent: CapabilityRung?) = contextSeenByTheRelayFrom(
+            seat = clerk.copy(minimumRung = role),
+            routingContext = null,
+            minimumRung = agent,
+        )?.requirements?.minRung
+
+        assertEquals(CapabilityRung.TWO, floorOf(role = CapabilityRung.TWO, agent = null))
+        assertEquals(CapabilityRung.THREE, floorOf(role = CapabilityRung.TWO, agent = CapabilityRung.THREE))
     }
 
     @Test

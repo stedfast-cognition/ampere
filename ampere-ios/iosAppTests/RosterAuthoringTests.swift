@@ -25,7 +25,9 @@ final class RosterAuthoringTests: XCTestCase {
             instructions: PromptRef(id: "consumer.scout", version: 1),
             tools: ["web_search", "web_fetch"],
             reviews: [],
-            execution: ExecutionAssignment(model: bigModel, effort: EffortLevel.high)
+            execution: ExecutionAssignment(model: bigModel, effort: EffortLevel.high),
+            minimumRung: nil,
+            phases: [:]
         )
     }
 
@@ -37,7 +39,9 @@ final class RosterAuthoringTests: XCTestCase {
             instructions: PromptRef(id: "consumer.inspector", version: 1),
             tools: ["web_search"],
             reviews: ["scout"],
-            execution: nil
+            execution: nil,
+            minimumRung: nil,
+            phases: [:]
         )
     }
 
@@ -96,6 +100,45 @@ final class RosterAuthoringTests: XCTestCase {
 
         let asInspector = call.withSeat(seat: makeInspector())
         XCTAssertTrue(asInspector.tags.isEmpty, "a seat that declares nothing tags nothing")
+    }
+
+    /// A floor and a per-phase model, authored from Swift (AMPR-547): the rung goes in as its
+    /// ordinal, because `CapabilityRung` is erased the way `RoleId` is.
+    func testAConsumerCanGiveAPhaseItsOwnModelAndFloorFromSwift() {
+        let smallModel = "the-small-one"
+        let tiered = RoleConfig.companion.of(
+            id: "scout",
+            title: "Scout",
+            instructions: PromptRef(id: "consumer.scout", version: 1),
+            tools: [],
+            reviews: [],
+            execution: ExecutionAssignment(model: bigModel, effort: nil),
+            minimumRung: KotlinInt(int: 3),
+            phases: [
+                CognitivePhase.perceive: PhaseExecution.companion.of(
+                    execution: ExecutionAssignment(model: smallModel, effort: nil),
+                    minimumRung: KotlinInt(int: 1)
+                )
+            ]
+        )
+        XCTAssertNotNil(tiered.minimumRung)
+
+        func tags(in phase: CognitivePhase) -> Set<String> {
+            RoutingContext(
+                phase: phase,
+                agentId: nil,
+                agentRole: nil,
+                workflowId: nil,
+                preferredReasoning: nil,
+                preferredSpeed: nil,
+                tags: [],
+                requirements: nil,
+                localCapacity: nil
+            ).withSeat(seat: tiered).tags
+        }
+
+        XCTAssertEqual(tags(in: .perceive), [ExecutionTags.shared.model(modelId: smallModel)])
+        XCTAssertEqual(tags(in: .plan), [ExecutionTags.shared.model(modelId: bigModel)])
     }
 
     /// A run's checkout, named from Swift (AMPR-496). `ExecutionWorkspace` is plain strings,

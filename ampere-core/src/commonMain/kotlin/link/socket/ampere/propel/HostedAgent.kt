@@ -54,8 +54,11 @@ import link.socket.ampere.roster.RoleId
  *   names the tag. Its effort needs no rule, and reaches this model if the model takes
  *   one (AMPR-545).
  * @property cognitiveRelay Capability- and cost-aware routing for this seat's calls
- *   (AMPR-219). Null keeps [aiConfiguration] as the static answer. Each call carries
- *   [role]'s id as its `agentRole`, so a `RoutingRule.ByRole` can name the seat
+ *   (AMPR-219). Null keeps [aiConfiguration] as the static answer, and is refused by
+ *   `RunHost.open` when the role declares a rung floor, its own or a phase's: only a relay
+ *   holds one (AMPR-547). A floored call goes to the cheapest capable model of the relay's
+ *   capability rules, so [upstreamLlmClient] must be able to serve whichever wins. Each
+ *   call carries [role]'s id as its `agentRole`, so a `RoutingRule.ByRole` can name the seat
  *   (AMPR-545).
  * @property upstreamLlmClient Where this seat's model calls go. **Required, never
  *   defaulted** (AMPR-236): a transport is opted into, so a seat with nowhere to send

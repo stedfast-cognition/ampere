@@ -7,6 +7,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
+import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
 import link.socket.ampere.agents.domain.task.EffortLevel
 import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.probe.ProbeId
@@ -228,5 +230,67 @@ class RosterConfigTest {
         )
 
         assertEquals(fromRoleIds, fromStrings)
+    }
+
+    @Test
+    fun `a role's floor and its phases round-trip through json`() {
+        val tiered = solo.copy(
+            minimumRung = CapabilityRung.THREE,
+            phases = mapOf(
+                CognitivePhase.PERCEIVE to PhaseExecution(
+                    execution = ExecutionAssignment(model = "the-small-one"),
+                    minimumRung = CapabilityRung.ONE,
+                ),
+                CognitivePhase.PLAN to PhaseExecution(ExecutionAssignment(effort = EffortLevel.HIGH)),
+            ),
+        )
+
+        val encoded = json.encodeToString(RoleConfig.serializer(), tiered)
+
+        assertEquals(tiered, json.decodeFromString(RoleConfig.serializer(), encoded))
+    }
+
+    @Test
+    fun `a role written before floors and phases decodes with neither`() {
+        val decoded = json.decodeFromString(
+            RoleConfig.serializer(),
+            """{"id":"solo","title":"Solo","instructions":{"id":"s","version":1}}""",
+        )
+
+        assertNull(decoded.minimumRung)
+        assertEquals(emptyMap(), decoded.phases)
+    }
+
+    @Test
+    fun `a floor below ONE is refused on a role and on a phase`() {
+        val onRole = assertFailsWith<IllegalArgumentException> { solo.copy(minimumRung = CapabilityRung.ZERO) }
+        assertTrue(onRole.message.orEmpty().contains("solo"), onRole.message)
+        assertFailsWith<IllegalArgumentException> { PhaseExecution(minimumRung = CapabilityRung.ZERO) }
+
+        // SerializationException is itself an IllegalArgumentException, so pin the message.
+        val decoded = assertFailsWith<IllegalArgumentException> {
+            json.decodeFromString(PhaseExecution.serializer(), """{"minimumRung":0}""")
+        }
+        assertTrue(decoded.message.orEmpty().contains("below ONE"), decoded.message)
+    }
+
+    @Test
+    fun `a role built from rung ordinals is the role built from rungs`() {
+        val execution = ExecutionAssignment(model = "the-small-one")
+
+        assertEquals(
+            solo.copy(
+                minimumRung = CapabilityRung.THREE,
+                phases = mapOf(CognitivePhase.LEARN to PhaseExecution(execution, CapabilityRung.ONE)),
+            ),
+            RoleConfig.of(
+                id = "solo",
+                title = "Solo",
+                instructions = PromptRef("consumer.solo", 1),
+                tools = setOf("web_search"),
+                minimumRung = 3,
+                phases = mapOf(CognitivePhase.LEARN to PhaseExecution.of(execution, minimumRung = 1)),
+            ),
+        )
     }
 }

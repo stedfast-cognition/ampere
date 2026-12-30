@@ -579,7 +579,7 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     blank text adds nothing. The spark carries no frontmatter, so it changes no seat's tools.
     `open` and `resume` both resolve before anything is registered, claimed or built, so a
     resolver that throws strands no hold. Of the rest of a `RoleConfig`, the run reads `id`,
-    `tools` and `execution` (invariant 34); it does not read `title` or `reviews`.
+    `tools`, `execution`, `minimumRung` and `phases` (invariant 34); it does not read `title` or `reviews`.
 33. **A run says what it cost, from its record, and each call names its seat** (AMPR-543).
     `buildSeat` hands each seat's agent its `RoleConfig`, whose `id.value` reaches
     `ProviderCallCompletedEvent.seat` and `JudgmentRecorded.seat`; the agent id beside it is
@@ -604,6 +604,15 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     `execution` sends the requests it would have sent. The `execution` copied onto a plan's
     steps is the record of what each was meant to run at, and nothing routes on it. The role
     a seat's prompts state is unchanged. See [CognitiveRelay](cognitive-relay.md).
+    **A role may say it per phase** (AMPR-547). An entry of `RoleConfig.phases` is taken field
+    by field over the role's `execution` on that phase's calls, and its `minimumRung` stands in
+    for the role's there, lower or higher. The seat's agent is built with the role's
+    `minimumRung`. A step is stamped with EXECUTE's assignment. `open` and `resume` refuse a
+    floor, the role's or a phase's, on a filled seat with no `cognitiveRelay`, which nothing
+    would hold. An entry for a phase the seat never calls is unused, not refused. A role that
+    declares neither sends what it sent. A phase whose model a rule routes below the floor in
+    force sends no request and takes that phase's fallback, with a `RouteFloorUnmet` event to
+    say so; the run does not end on it.
 35. **Independent steps run together only when the consumer says so, and under the rules of a
     run that walks one at a time** (AMPR-549). `RunPolicy.maxConcurrentSteps` is 1 by default,
     and at 1 a run is what it was, event for event. Above 1 it needs `StepResults.Dependencies`
@@ -910,6 +919,9 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
   never resolves it, so without a `ByTag` rule every call still goes to the seat's
   `aiConfiguration`, with no error to say so. Either write the rule, or resolve the name
   first and build the seat on that configuration (AMPR-545).
+- **Naming a small model for a phase under a role floor it does not clear.** The floor stands,
+  so PERCEIVE or PLAN runs on its fallback every time and the run may still end `Succeeded`.
+  Declare the phase's own `minimumRung` beside the model (AMPR-547).
 - **Billing a run from `RunResult.usage`.** It is taken before LEARN. A run under
   `LearnPolicy.ModelBacked` makes one more call in `close()`; read `HostedRun.usage()` after it.
 - **Matching a step's error text to learn that the transport refused the call.** The text is
