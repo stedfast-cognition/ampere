@@ -126,6 +126,29 @@ Nothing reads an Arc file: a `.ampere/arc.yaml` has no effect. To change a built
 `ArcConfig` in Kotlin and pass it to the runtime. `ArcConfigLoader.load` merges one that names only
 what differs over the built-in arc of the same name.
 
+### A model per role
+A role can name the model it runs on and the effort its calls ask for
+([AMPR-557](https://linear.app/miley/issue/AMPR-557)). Merged over a built-in arc, a role's
+`execution` replaces the built-in one whole.
+
+```kotlin
+ArcAgentConfig(
+    role = "code",
+    minimumRung = CapabilityRung.THREE,
+    execution = ExecutionAssignment(model = "claude-opus-5-6", effort = EffortLevel.HIGH),
+)
+```
+
+- `model` is a bundled model's wire name, reached directly at its maker. Charge fails, naming the
+  role, when no bundled model has that name.
+- A role that names a model runs on it, and its floor (its own or the arc's, whichever is stricter)
+  becomes a check: Charge fails if the model is rated below it or not rated at all. Without a named
+  model, a floor still routes the role to the cheapest model that clears it.
+- A `cognitiveRelay` passed to the runtime can still route a role's calls elsewhere by its own rules.
+- `effort` is `LOW`, `MEDIUM` or `HIGH`. It is sent only to a model that takes an effort from
+  Ampere, and a small output cap can lower it. On the bundled route it changes nothing for a Claude
+  model yet.
+
 ## Orchestration Types
 
 | Type | Behavior | Status |
@@ -153,6 +176,9 @@ description: What this arc does
 agents:
   - role: agent-role-name
     sparks: []  # Optional extra sparks
+    execution:  # Optional: this role's own model and effort
+      model: claude-opus-5-6
+      effort: high
 
 orchestration:
   type: sequential

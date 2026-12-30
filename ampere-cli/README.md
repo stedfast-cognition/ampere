@@ -634,6 +634,32 @@ Configure your team by selecting from these specialized roles:
 | `security-reviewer` | Reviews code for security vulnerabilities | Security Review, Code Review |
 | `technical-writer` | Creates comprehensive documentation | Documentation |
 
+### A Model per Role
+
+A role can name the model it runs on and how much effort its calls ask for:
+
+```yaml
+ai:
+  provider: openai
+  model: gpt-5.4
+
+team:
+  - role: engineer
+    model: gpt-5.5        # any model of the `ai:` provider
+    effort: high          # low, medium, or high
+  - role: qa-tester       # names neither: runs on gpt-5.4
+```
+
+- `model` is spelled as `ai.model` is and read under the same provider, with the same `backups`.
+  An unknown model or effort stops the CLI at startup.
+- An `engineer` that names no model does not run on `ai.model`: its calls go to the cheapest model
+  rated `THREE` or above. Naming one turns that off and runs it on the model named.
+- `effort` is sent only to a model that takes one from Ampere. It changes nothing for a Claude
+  model yet.
+- The CLI builds agents for `product-manager`, `engineer` and `qa-tester`, so only those roles use
+  the two keys. The engineer is the agent behind `ampere work`, `--issues`, `--issue` and
+  `--auto-work`. `--goal` builds its own agent and does not read them.
+
 ### Personality Traits
 
 Customize agent behavior with personality traits (all values 0.0 to 1.0):

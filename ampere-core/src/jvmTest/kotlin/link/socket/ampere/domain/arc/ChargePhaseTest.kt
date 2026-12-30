@@ -1,9 +1,18 @@
 package link.socket.ampere.domain.arc
 
+import com.aallam.openai.api.chat.ChatChoice
+import com.aallam.openai.api.chat.ChatCompletion
+import com.aallam.openai.api.chat.ChatCompletionRequest
+import com.aallam.openai.api.chat.ChatMessage
+import com.aallam.openai.api.chat.ChatRole
+import com.aallam.openai.api.chat.Effort
+import com.aallam.openai.api.model.ModelId
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,9 +22,21 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import link.socket.ampere.agents.definition.SparkAgentFactory
 import link.socket.ampere.agents.domain.event.GoalEvent
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
+import link.socket.ampere.agents.domain.routing.capability.InMemoryModelDescriptorRegistry
+import link.socket.ampere.agents.domain.routing.capability.ModelDescriptor
+import link.socket.ampere.agents.domain.task.EffortLevel
+import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.events.InMemoryEventApi
+import link.socket.ampere.domain.ai.configuration.AIConfiguration
+import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
+import link.socket.ampere.domain.ai.model.AIModel_Claude
+import link.socket.ampere.domain.ai.model.AIModel_OpenAI
+import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.domain.ai.provider.AIProvider_OpenAI
 import link.socket.ampere.goal.GoalBranch
+import link.socket.ampere.llm.UpstreamLlmClient
 import okio.FileSystem
 import okio.Path.Companion.toPath
 
@@ -196,6 +217,154 @@ class ChargePhaseTest {
         }
     }
 
+    // --- A role that names its model (AMPR-557) -------------------------------------------
+
+    @Test
+    fun `a role naming a model at or above its floor is built on it and calls it`() {
+        val calls = mutableListOf<Pair<ChatCompletionRequest, AIConfiguration>>()
+        val agents = spawn(
+            ArcConfig(
+                name = "named",
+                agents = listOf(
+                    ArcAgentConfig(
+                        role = "code",
+                        minimumRung = CapabilityRung.THREE,
+                        execution = ExecutionAssignment(model = NAMED.name, effort = EffortLevel.LOW),
+                    ),
+                    ArcAgentConfig(role = "qa"),
+                ),
+                minimumRung = CapabilityRung.ONE,
+            ),
+            transport = recordingTransport(calls),
+        )
+
+        val (named, other) = agents.map { it.agentConfiguration }
+        assertEquals(AIConfiguration_Default(AIProvider_OpenAI, NAMED), named.aiConfiguration)
+        assertNull(named.agentDefinition.minimumRung, "the floor was checked, not left to route the role")
+        assertNull(named.cognitiveRelay)
+        assertEquals(RUN_DEFAULT, other.aiConfiguration)
+        assertEquals(CapabilityRung.ONE, other.agentDefinition.minimumRung, "a role naming nothing is as before")
+
+        agents.first().callLLM("Say hello.")
+
+        val (request, configuration) = calls.single()
+        assertEquals(NAMED, configuration.model)
+        assertEquals(Effort("low"), request.reasoningEffort)
+    }
+
+    @Test
+    fun `a role naming only an effort keeps the run's model and its floor`() {
+        val agent = spawn(
+            ArcConfig(
+                name = "effort",
+                agents = listOf(
+                    ArcAgentConfig(
+                        role = "code",
+                        minimumRung = CapabilityRung.THREE,
+                        execution = ExecutionAssignment(effort = EffortLevel.HIGH),
+                    ),
+                ),
+            ),
+        ).single()
+
+        assertEquals(RUN_DEFAULT, agent.agentConfiguration.aiConfiguration)
+        assertEquals(CapabilityRung.THREE, agent.agentConfiguration.agentDefinition.minimumRung)
+    }
+
+    @Test
+    fun `a name no bundled model has fails Charge by role before a goal is formed`() = runBlocking<Unit> {
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val handle = InMemoryEventApi.open(agentId = CompletionManifestSink.DEFAULT_AGENT_ID, scope = scope)
+        try {
+            val failure = assertFailsWith<IllegalArgumentException> {
+                ChargePhase(
+                    arcConfig = naming("no-such-model"),
+                    projectDir = chargeableProjectDir(),
+                    agentScope = scope,
+                    runId = "ampr557-charge",
+                    goalBranch = GoalBranch.over(handle.database, handle.api),
+                ).execute("Implement auth")
+            }
+
+            assertNames(failure, "code", "no-such-model")
+            assertEquals(emptyList(), handle.repository.getAllEvents().getOrThrow())
+        } finally {
+            scope.cancel()
+            handle.close()
+        }
+    }
+
+    @Test
+    fun `a named model below the role's floor or the Arc's fails Charge by role`() {
+        val low = AIModel_Claude.Haiku_4_5.name
+        listOf(
+            naming(low, roleFloor = CapabilityRung.FOUR),
+            naming(low, arcFloor = CapabilityRung.FOUR),
+        ).forEach { arc ->
+            assertNames(assertFailsWith<IllegalArgumentException> { spawn(arc) }, "code", low, "below")
+        }
+    }
+
+    @Test
+    fun `an unrated model fails Charge only when there is a floor to meet`() {
+        val unrated = InMemoryModelDescriptorRegistry.defaultModelDescriptors()
+            .map { if (it.modelName == NAMED.name) it.copy(rung = null) else it }
+
+        val failure = assertFailsWith<IllegalArgumentException> {
+            spawn(naming(NAMED.name, roleFloor = CapabilityRung.ONE), descriptors = unrated)
+        }
+
+        assertNames(failure, "code", NAMED.name, "no capability rung")
+        assertEquals(1, spawn(naming(NAMED.name), descriptors = unrated).size)
+    }
+
+    private fun naming(model: String, roleFloor: CapabilityRung? = null, arcFloor: CapabilityRung? = null) =
+        ArcConfig(
+            name = "naming",
+            agents = listOf(
+                ArcAgentConfig(
+                    role = "code",
+                    minimumRung = roleFloor,
+                    execution = ExecutionAssignment(model = model),
+                ),
+            ),
+            minimumRung = arcFloor,
+        )
+
+    private fun assertNames(failure: Throwable, vararg parts: String) = parts.forEach { part ->
+        assertTrue(part in failure.message.orEmpty(), "'$part' is not in: ${failure.message}")
+    }
+
+    private fun spawn(
+        arc: ArcConfig,
+        transport: UpstreamLlmClient? = null,
+        descriptors: List<ModelDescriptor> = InMemoryModelDescriptorRegistry.defaultModelDescriptors(),
+    ) = ArcAgentSpawner(
+        agentFactory = SparkAgentFactory(
+            scope = CoroutineScope(SupervisorJob()),
+            workspace = ExecutionWorkspace(baseDirectory = "/tmp/ampr300-test-workspace"),
+            defaultAiConfiguration = RUN_DEFAULT,
+            upstreamLlmClient = transport,
+        ),
+        modelDescriptors = descriptors,
+    ).spawn(arc, ProjectContextExtractor(chargeableProjectDir(), FileSystem.SYSTEM).extract())
+
+    private fun recordingTransport(calls: MutableList<Pair<ChatCompletionRequest, AIConfiguration>>) =
+        object : UpstreamLlmClient {
+            override suspend fun call(
+                request: ChatCompletionRequest,
+                configuration: AIConfiguration,
+            ): ChatCompletion {
+                calls += request to configuration
+                return ChatCompletion(
+                    id = "rec",
+                    created = 0L,
+                    model = ModelId(configuration.model.name),
+                    choices = listOf(ChatChoice(0, ChatMessage(role = ChatRole.Assistant, content = "hello"))),
+                )
+            }
+        }
+
     /** A project [ChargePhase] accepts: sources present, with a tech stack, architecture and conventions. */
     private fun chargeableProjectDir() = createTempDirectory("charge-goal-branch").also { dir ->
         dir.resolve("README.md").writeText("# GoalBranchProject\n\nA project whose goals are persisted.")
@@ -214,4 +383,10 @@ class ChargePhaseTest {
             """.trimIndent(),
         )
     }.toString().toPath()
+
+    private companion object {
+        /** Rated FOUR, and one that takes a reasoning effort. */
+        val NAMED = AIModel_OpenAI.GPT_5_5
+        val RUN_DEFAULT = AIConfiguration_Default(AIProvider_Anthropic, AIModel_Claude.Sonnet_5)
+    }
 }

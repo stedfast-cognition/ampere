@@ -4,6 +4,7 @@ import java.io.File
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import link.socket.ampere.agents.domain.task.EffortLevel
 import link.socket.ampere.agents.execution.executor.HarnessConfig
 
 /**
@@ -149,6 +150,15 @@ data class AgentConfig(
 
     /** Optional personality configuration (uses defaults if not specified) */
     val personality: PersonalityConfig? = null,
+
+    /**
+     * The model this role runs on (AMPR-557), named as `ai.model` is and read under the `ai:`
+     * provider. Null keeps the role's default. [ConfigParser] fails the load on an unknown name.
+     */
+    val model: String? = null,
+
+    /** How much effort this role's calls ask for: low, medium, or high (AMPR-557) */
+    val effort: EffortLevel? = null,
 )
 
 /**
