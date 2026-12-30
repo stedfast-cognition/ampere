@@ -49,4 +49,22 @@ class ModelRecommendationsTest {
         val choice = ModelRecommendations.resolve("**Model/effort recommendation:** Haiku — a small fix.", default)
         assertEquals(ModelChoice("haiku", "medium", setOf(ModelChoice.Half.MODEL)), choice)
     }
+
+    @Test
+    fun `a fixed repair policy replaces only the halves it names`() {
+        val original = ModelChoice("sonnet", "low", setOf(ModelChoice.Half.MODEL, ModelChoice.Half.EFFORT))
+        fun choose(policy: RepairModelPolicy) = policy.choose(1, listOf("lint"), original)
+
+        assertEquals(original, choose(RepairModelPolicy.ORIGINAL))
+        assertEquals(original, choose(RepairModelPolicy.fixed()))
+        assertEquals(
+            ModelChoice("opus", "low", setOf(ModelChoice.Half.EFFORT)),
+            choose(RepairModelPolicy.fixed(model = "opus")),
+        )
+        assertEquals(
+            ModelChoice("sonnet", "high", setOf(ModelChoice.Half.MODEL)),
+            choose(RepairModelPolicy.fixed(effort = "high")),
+        )
+        assertEquals(ModelChoice("opus", "high"), choose(RepairModelPolicy.fixed("opus", "high")))
+    }
 }

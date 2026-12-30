@@ -71,9 +71,10 @@ past what operators could reach.
   `esc:` body it can post).
 - `ReadyQueueEvaluator.kt` — the ready rule. `TicketScope.kt` — `ampere-scope` parsing
   and overlap. `HumanVerdicts.kt` — what counts as a recorded verdict.
-  `ModelRecommendation.kt` — the model/effort line.
+  `ModelRecommendation.kt` — the model/effort line, and `RepairModelPolicy`.
 - `WorktreeProvisioner.kt` — `git worktree add` on the suggested branch.
-  `TicketContext.kt` — the ticket file at `.context/attachments/…`.
+  `TicketContext.kt` — the ticket file at `.context/attachments/…`, and one file per
+  blocker in `blockers/` beside it.
   `AgentLauncher.kt` — the launch template, the gate, the worktree pin.
   `RunSupervisor.kt` — the silence rule. `AgentRunResult.kt` — what a run reported about
   itself (turns, tokens, cost, closing message), read back from its log by the launch
@@ -91,7 +92,8 @@ past what operators could reach.
   journal's `DispatchRecorded` (one per phase, and one per gate while verifying).
 - Tests (`ampere-core/src/jvmTest/.../dispatch/`): `ReadyQueueEvaluatorTest` (every
   refusal), `SwitchboardTest` (the pipeline against a real repository and real process
-  groups), `SwitchboardShutdownProcessTest` (a real SIGTERM to a child JVM),
+  groups), `TicketContextTest` (the blocker files),
+  `SwitchboardShutdownProcessTest` (a real SIGTERM to a child JVM),
   `AgentLauncherTest` (the gate, the pin), `DispatchWorkSourceSurfaceTest` (the trust
   boundaries as a method set), `TicketScopesTest`, `ModelRecommendationsTest`,
   `HumanVerdictsTest`; `LinearDispatchWorkSourceTest` (the wire). `SwitchboardTest` also
@@ -144,11 +146,19 @@ past what operators could reach.
   success changes nothing about how the dispatch ends.
 - **The closing message stays on the supervisor host.** Clipped to 4,000 characters, it is
   written beside the run's log as `<worktree>.attempt-<n>.message.md`. The journal carries
-  that path; the event and the work source carry neither the path nor the text.
+  that path; the event and the work source carry neither the path nor the text. The one
+  copy made of it is into a dependent ticket's blocker file, in a worktree on the same host.
+- **A blocker file is read by the agent and by nothing else.** It is written after the
+  claim, says in its first lines that it is background and not a task, and joins
+  `AgentLaunch.attachments` after the ticket. The ready rule, settlement and every comment
+  ignore it. A blocker that cannot be read gets a file saying so; no failure here releases
+  or escalates the dispatch. A ticket with no blockers launches with the ticket alone.
 - **A host failure never spends a repair attempt.** Only `AGENT_FAILURE` relaunches the
   agent; `HOST_FAILURE`, `REFUSED`, `INCOMPLETE` and `INTERRUPTED` escalate at once.
 - **A repair run is a dispatch run**: same worktree, same gate, `AGENT_RUNNING` with its
-  new address journaled before it starts, the same silence rule, then verified again.
+  new address journaled before it starts, the same silence rule, then verified again. It
+  keeps the blocker files and lists its report last. Its model is
+  `SwitchboardConfig.repairModel`'s choice, and the journal records the model it ran on.
 - **The clean-shutdown marker means nothing is owed.** Every dispatch is settled
   (escalated, merged-request-backed, or released unstarted) before it is written;
   one that cannot be leaves the journal unmarked for `ampere reconcile`.
@@ -178,6 +188,10 @@ past what operators could reach.
   transition of its own; surfacing stays the one.
 - **Change the repair bound** — `SwitchboardConfig.maxRepairAttempts`, or
   `ampere dispatch --max-repairs <n>`; `0` escalates the first agent failure.
+- **Repair on another model** — `SwitchboardConfig.repairModel`, a `RepairModelPolicy` given
+  the attempt, the failed gate ids and the first run's choice; the default returns that
+  choice. `ampere dispatch --repair-model <m> --repair-effort <e>` replaces either half for
+  every repair.
 
 ## Anti-patterns
 
