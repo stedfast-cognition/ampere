@@ -2,7 +2,10 @@ package link.socket.ampere.propel
 
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import link.socket.ampere.agents.config.CognitiveConfig
 import link.socket.ampere.agents.config.PhaseSparkConfig
 import link.socket.ampere.agents.definition.AgentId
@@ -11,6 +14,7 @@ import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.Spark
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.cognition.sparks.PhaseSparkManager
+import link.socket.ampere.agents.domain.event.DelegationEvent
 import link.socket.ampere.agents.domain.memory.AgentMemoryService
 import link.socket.ampere.agents.domain.reasoning.PlanSeat
 import link.socket.ampere.agents.domain.reasoning.defaultPerceptionContext
@@ -103,6 +107,7 @@ internal class RosterRunHost(
                 goalBranch = branchFor(roster, built),
                 field = field,
                 workspace = workspace,
+                lineage = coroutineContext[DelegationLineage] ?: DelegationLineage.Root,
             )
         } catch (throwable: Throwable) {
             release(id, holder = null)
@@ -174,6 +179,7 @@ internal class RosterRunHost(
         val carriedOn = workspace ?: record.workspace
         val run = try {
             val built = buildSeats(runId, roster, seats, openings, tools, carriedOn)
+            val lineage = lineageOf(runId, door = built.getValue(roster.host).door)
             RosterHostedRun(
                 runId = runId,
                 roster = roster,
@@ -185,6 +191,7 @@ internal class RosterRunHost(
                 goalBranch = branchFor(roster, built),
                 field = field,
                 workspace = carriedOn,
+                lineage = lineage,
             )
         } catch (throwable: Throwable) {
             release(runId, holder = null)
@@ -200,6 +207,52 @@ internal class RosterRunHost(
             throw throwable
         }
     }
+
+    override suspend fun settleDelegation(runId: RunId, child: RunResult): HoldResolution {
+        val store = heldRuns ?: throw HeldRunUnavailableException(runId, HeldRunUnavailableException.Why.NoStore)
+        require(child.status != RunStatus.Held) {
+            "run '${child.runId}' is held again; resume it, and settle '$runId' once it has finished"
+        }
+        val held = store.get(runId).getOrThrow()
+            ?: throw HeldRunUnavailableException(runId, HeldRunUnavailableException.Why.NotHeld)
+        require(held.reference == child.runId) {
+            "run '$runId' is held on '${held.reference}', not on run '${child.runId}'"
+        }
+
+        val record = createEventApi(held.hostAgentId).getRunEvents(runId).getOrThrow()
+        val events = record.mapNotNull { it.event as? DelegationEvent }.filter { it.childRunId == child.runId }
+        val report = events.firstNotNullOfOrNull { (it as? DelegationEvent.Returned)?.report } ?: run {
+            val delegated = requireNotNull(events.firstOrNull { it is DelegationEvent.Delegated }) {
+                "run '$runId' has no record of delegating to '${child.runId}'"
+            }
+            // The seat that briefed the child is the one that says it returned.
+            val door = createEventApi(delegated.eventSource.getIdentifier())
+            withContext(NonCancellable) { reportOf(child, door).also { door.publishReturned(runId, it) } }
+        }
+        return if (report.status == RunStatus.Succeeded) {
+            HoldResolution.Completed(report.render())
+        } else {
+            HoldResolution.Declined(report.render())
+        }
+    }
+
+    /**
+     * Where a resumed run stands among delegations (AMPR-550), read back from the `Delegated` that
+     * named it: a held child does not come back as a run a consumer opened. Of the agents above it
+     * only the one that briefed it is on that event.
+     */
+    private suspend fun lineageOf(runId: RunId, door: AgentEventApi): DelegationLineage =
+        door.getEventHistory(eventType = DelegationEvent.Delegated.EVENT_TYPE)
+            .firstNotNullOfOrNull { event -> (event as? DelegationEvent.Delegated)?.takeIf { it.childRunId == runId } }
+            ?.let { delegated ->
+                DelegationLineage(
+                    depth = delegated.depth,
+                    maxDepth = delegated.maxDepth,
+                    agentIds = setOf(delegated.eventSource.getIdentifier()),
+                    readExternalContent = delegated.readExternalContent,
+                )
+            }
+            ?: DelegationLineage.Root
 
     override suspend fun heldRuns(): List<HeldRunSummary> =
         heldRuns?.list()?.getOrThrow() ?: emptyList()

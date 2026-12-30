@@ -69,6 +69,7 @@ properties for free:
 - `agents/domain/event/RoomEvent.kt` — `RoomOpened`, `ThreadOpened`, `Posted`, `ThreadResolved`, `ReviewRequested`, `ReviewCompleted`: what a Room write *meant*, each `causedBy` the `MessageEvent` the thread primitive fired for the same write; see [TeamLayer](team-layer.md).
 - `agents/domain/event/ArcRunEvent.kt` — run-level signals from the Arc runtime itself. `CompletionManifestRecorded` carries a cancelled or failed run's manifest into the store, published through an `AgentEventApi` under `CompletionManifestSink.DEFAULT_AGENT_ID`; see [CognitionTrace](cognition-trace.md).
 - `agents/domain/event/SupervisorEvent.kt` — `DispatchRecorded`, `CleanShutdownMarked`, `JournalLineQuarantined`: what the supervisor's claim-record journal wrote, published after the line is renamed into place so an event on the bus always has a durable record behind it; see [DispatchJournal](dispatch-journal.md).
+- `agents/domain/event/DelegationEvent.kt` — `Delegated` and `Returned`: a hosted run's seat briefing a run of its own, and that run's report. Filed under the *parent's* run, and the only link between the two records; see [CoordinatorDigestStep](coordinator-digest.md).
 - `agents/domain/event/EventRegistry.kt` — the hand-maintained list of every event type, and the only thing `subscribeToAll`, the relay, and `TraceRecorder` enumerate.
 - `ampere-core/src/commonMain/sqldelight/link/socket/ampere/db/events/EventStore.sq` — persistence schema (with `run_id` indexes for trace queries).
 

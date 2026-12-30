@@ -20,6 +20,7 @@ import link.socket.ampere.agents.domain.event.CanonPerceivedEvent
 import link.socket.ampere.agents.domain.event.CognitiveEvent
 import link.socket.ampere.agents.domain.event.CognitivePhaseEvent
 import link.socket.ampere.agents.domain.event.CommitmentEvent
+import link.socket.ampere.agents.domain.event.DelegationEvent
 import link.socket.ampere.agents.domain.event.EmissionEvent
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.EventSource
@@ -261,6 +262,9 @@ class EventRenderer(
             // date, or no longer does. Blue: a record, not a decision.
             is CommitmentEvent.Undertaken -> "🤝" to blue
             is CommitmentEvent.Released -> "🔓" to blue
+            // Work handed to a run of its own, and its report coming back (AMPR-550).
+            is DelegationEvent.Delegated -> "📤" to blue
+            is DelegationEvent.Returned -> "📥" to blue
         }
     }
 

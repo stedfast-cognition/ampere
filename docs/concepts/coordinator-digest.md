@@ -1,96 +1,96 @@
 ---
 concept: CoordinatorDigestStep
 status: experimental
-tracked_sources: []  # experimental — no implementation yet
-related: [PropelLoop, EventSerialBus, MemoryProvenance]
-last_verified: 2026-04-29
+tracked_sources:
+  - ampere-core/src/commonMain/kotlin/link/socket/ampere/propel/Delegation.kt
+  - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/domain/event/DelegationEvent.kt
+related: [HostedRun, PropelLoop, EventSerialBus, MemoryProvenance]
+last_verified: 2026-12-29
 ---
 
 # CoordinatorDigestStep
 
 ## What it is
 
-CoordinatorDigestStep is the planned anti-lazy-delegation primitive: a
-mandatory step that a coordinator agent must complete *before* delegating
-work to a sub-agent. The coordinator digests the available context —
-ticket, recent outcomes, recalled knowledge, current sub-agent state —
-into a structured summary, and that digest becomes the brief handed to
-the sub-agent. Without the digest, the coordinator cannot delegate; it
-must either do the work itself or surface that it cannot proceed.
+The anti-lazy-delegation primitive: a coordinator has to write a digest *before* it can
+delegate. In a hosted run, a seat with the delegate tool hands work to a **child run** of its
+own (AMPR-550), and the tool's arguments are the `CoordinatorDigest`: the problem, the
+acceptance criteria, a context summary, the decisions already made and the hand-off contract.
+The digest is the whole of what the child is told. Without one, no run opens; the step fails,
+and the coordinator does the work itself or plans something else.
+
+What comes back is a `DelegationReport`, folded from the child's record with no model call:
+status, what was done, what was found, what is unresolved, where the evidence is, and what it
+cost. The parent's later steps read its rendering, at most 1,100 characters, and none of the
+child's step results.
 
 ## Why it exists
 
-A common failure mode in multi-agent systems is the *lazy coordinator*:
-an orchestrator that re-delegates a task with the same prompt it
-received, having added no value, multiplying token cost and creating a
-chain of agents who all assume someone else has thought about the
-problem. The pattern is invisible in raw event logs (each delegation
-looks reasonable), but the trace shows N agents and zero distillation.
+A common failure in multi-agent systems is the *lazy coordinator*: an orchestrator that
+re-delegates a task with the prompt it received, having added nothing, multiplying token cost
+and creating a chain of agents who each assume someone else has thought about the problem. In
+raw event logs each delegation looks reasonable.
 
-The digest step is a structural fix:
+The digest is a structural fix:
 
-1. **Forces the coordinator to add value.** The digest is concrete output
-   the coordinator owns. If it can't produce one, it can't delegate.
-2. **Gives the sub-agent traceable provenance.** The digest is what the
-   sub-agent saw — not the original prompt. Replay shows exactly what
-   the coordinator passed down.
-3. **Makes coordination cost legible.** Coordinator runs that produce
-   thin digests get visibly thin in the trace; reviewers can spot the
-   lazy pattern instead of just seeing "two model calls".
+1. **It forces the coordinator to add something.** If it cannot write one, it cannot delegate.
+2. **It says what the child saw.** The digest is the brief, not the original prompt, and it is
+   on the record.
+3. **It makes thin coordination visible.** A thin digest is there to read, on `Delegated`.
 
 ## Where it lives
 
-- *Not yet implemented.* Searches for `CoordinatorDigest*`, `digest`,
-  `delegation*`, and similar return no matching primitives in the
-  current codebase as of `last_verified`.
+- `propel/Delegation.kt`: `CoordinatorDigest`, `DelegationReport`, `Delegation` (everything about
+  the child that is the consumer's), `delegateTool(id, host, delegation)`, and the internal
+  `DelegationScope` / `DelegationLineage` context elements.
+- `agents/domain/event/DelegationEvent.kt`: `Delegated(childRunId, digest, …)` and
+  `Returned(childRunId, report)`. `Delegated` carries the digest whole, so there is no separate
+  `CoordinatorDigestEvent`.
+- `propel/RunHost.kt`: `settleDelegation(runId, child)`, for a parent held on its child.
+- `propel/Breaker.kt`: a run's spend with its children's added.
+
+How a child run behaves as a run (its quotas, holds, depth and record) is invariant 37 of
+[HostedRun](hosted-run.md).
 
 ## Implementation gap
 
 | Target shape | Current state |
 |---|---|
-| A typed `CoordinatorDigest` record (problem statement, acceptance criteria, recalled context summary, decisions taken, hand-off contract). | Not defined. |
-| A coordinator-facing API that requires producing a digest before invoking sub-agent dispatch. | Not enforced; coordinators in the current codebase delegate via direct task hand-off without an explicit digest contract. |
-| `CoordinatorDigestEvent` so the trace can show the digest each delegation produced. | Not defined. |
-| Structural test: a coordinator that delegates without first producing a digest fails CI. | Not enforced. |
-| Integration with `KnowledgeExtractor` so digests become `Knowledge.FromPlan` entries when the run closes. | Not designed. |
-
-This file exists so the concept index acknowledges the planned primitive
-and reserves its name. When implementation lands, update this file in
-the same diff: bump `status`, populate `tracked_sources`, replace the
-gap section, and verify the *Invariants* below survived the
-implementation choices.
+| Digests become `Knowledge` when the run closes, so a later RECALL can say how a coordinator briefed a similar task. | Not built. A digest is on the record, in `Delegated`, and in no Knowledge store. |
+| The rule covers every delegation. | Hosted runs only. The Arc path has no delegate tool. |
 
 ## Invariants
 
-These are the binding rules the eventual implementation must satisfy:
-
-- **No delegation without a digest.** A coordinator that hands work to a
-  sub-agent without producing a `CoordinatorDigest` first is in
-  violation. Enforced by the dispatch path, not by convention.
-- **Digests are persisted and recallable.** Each digest is written
-  through `KnowledgeRepository` (likely as `Knowledge.FromPlan`) so
-  future Recall can surface "how did the coordinator brief the sub-agent
-  last time on a similar task?".
-- **Digests are emitted as events.** `CoordinatorDigestEvent` carries the
-  full digest so `ArcTraceProjection` can surface it as part of the
-  coordinator's phase output.
-- **Digests are structured, not free-form prose.** Free text is exactly
-  the lazy pattern this primitive prevents. The digest schema is
-  enforced.
+- **No delegation without a digest.** The delegate tool checks it at dispatch. A call with a part
+  missing or blank, or with no acceptance criterion, opens no run. `decisions` may be empty, but
+  the call has to say so.
+- **Digests are emitted, whole, before the child opens.** `Delegated` is published through the
+  delegating seat's door under the parent's run id. If it cannot be written, no child opens: the
+  child cap and the parent's quotas are counted from it.
+- **Digests are structured.** Five named fields. Free text is the pattern this prevents.
+- **The model supplies the digest and nothing else.** Roster, seats, tools, policy, depth, cap and
+  workspace are the consumer's `Delegation`, and a child gets nothing it does not name.
+- **A digest reaches the child's prompts inside a data block.** It is model-written and may quote
+  outside content, so the child's goal is Ampere's own instruction with the digest delimited.
+- **A report is folded, not written, and is cut field by field.** `unresolved` and `evidence`
+  arrive however long the rest is. `Returned` carries it uncut.
 
 ## Common operations
 
-*Not yet applicable.* Will document compose / inspect / extend operations
-once the implementation lands.
+- **Let a seat delegate**: build a `Delegation` (or `Delegation.of(...)` from Swift), pass
+  `delegateTool("research", host, delegation)` with the run's tools, and name `"research"` in that
+  seat's `RoleConfig.tools`.
+- **Find what a run delegated**: `getRunEvents(runId)`, then its `DelegationEvent`s. A `Delegated`
+  with no `Returned` is running, held, or was cancelled with its parent.
+- **Finish a held delegation**: resume the child, run and close it, pass its `RunResult` to
+  `RunHost.settleDelegation(parentRunId, result)`, and resume the parent with the answer.
 
 ## Anti-patterns
 
-- **Skipping the digest "because the sub-agent will figure it out"** —
-  this is the lazy delegation pattern itself, exactly what the
-  primitive exists to prevent.
-- **Free-form prose digests** — defeats the structural enforcement. The
-  schema is the point.
-- **Re-using the original ticket description as the digest** — adds zero
-  coordinator value; should fail the digest contract.
-- **Implementing this as a soft convention rather than a dispatch-time
-  check** — conventions decay; structural gates do not.
+- **Skipping the digest "because the sub-agent will figure it out".** This is the pattern itself.
+- **Free-form prose digests.** The schema is the point.
+- **Re-using the original request as the digest.** It adds nothing. The schema says so to the
+  planner, but nothing checks it.
+- **Making this a convention rather than a dispatch-time check.** Conventions decay.
+- **Handing the child's step results to the parent.** The report exists so that the parent's
+  context does not grow with its child's.

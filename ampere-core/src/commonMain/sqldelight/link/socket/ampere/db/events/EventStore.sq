@@ -103,11 +103,12 @@ WHERE run_id = ?
 ORDER BY sequence ASC;
 
 -- Legacy rows stored run_id as NULL for most event kinds, so the payload match keeps them reachable.
+-- Only those rows: one filed under another run may name this one (a parent names its children).
 getEventsByRunIdOrPayload:
 SELECT *
 FROM EventStore
 WHERE run_id = :run_id
-   OR payload LIKE '%' || :run_id || '%'
+   OR (run_id IS NULL AND payload LIKE '%' || :run_id || '%')
 ORDER BY sequence ASC;
 
 -- Query events with event type filter

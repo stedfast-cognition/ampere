@@ -5,6 +5,7 @@ import link.socket.ampere.agents.domain.Urgency
 import link.socket.ampere.agents.domain.knowledge.KnowledgeType
 import link.socket.ampere.agents.domain.status.TicketStatus
 import link.socket.ampere.agents.domain.event.CognitiveEvent
+import link.socket.ampere.agents.domain.event.DelegationEvent
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.MemoryEvent
@@ -18,6 +19,9 @@ import link.socket.ampere.agents.domain.routing.local.InferenceLocality
 import link.socket.ampere.agents.events.tickets.TicketPriority
 import link.socket.ampere.agents.events.tickets.TicketType
 import link.socket.ampere.llm.decide.ModelSnapshot
+import link.socket.ampere.propel.CoordinatorDigest
+import link.socket.ampere.propel.DelegationReport
+import link.socket.ampere.propel.RunStatus
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 
@@ -328,4 +332,40 @@ class EventCategorizerTest {
         assertEquals(EventSignificance.CRITICAL, significance)
         assertEquals(true, significance.shouldDisplayByDefault)
     }
+
+    @Test
+    fun `SIGNIFICANT - a delegation and its report are significant`() {
+        delegationEvents().forEach { event ->
+            assertEquals(EventSignificance.SIGNIFICANT, EventCategorizer.categorize(event))
+        }
+    }
+
+    private fun delegationEvents(): List<Event> = listOf(
+        DelegationEvent.Delegated(
+            eventId = "evt-delegated",
+            childRunId = "child-run",
+            runId = "parent-run",
+            digest = CoordinatorDigest(
+                problem = "Find the limit",
+                acceptanceCriteria = listOf("Names it"),
+                contextSummary = "The client retries",
+                decisions = emptyList(),
+                handoffContract = "One line",
+            ),
+            seat = "planner",
+            depth = 1,
+            maxDepth = 1,
+            readExternalContent = false,
+            eventSource = EventSource.Agent("agent-test"),
+            timestamp = Clock.System.now(),
+        ),
+        DelegationEvent.Returned(
+            eventId = "evt-returned",
+            childRunId = "child-run",
+            runId = "parent-run",
+            report = DelegationReport(childRunId = "child-run", status = RunStatus.Succeeded),
+            eventSource = EventSource.Agent("agent-test"),
+            timestamp = Clock.System.now(),
+        ),
+    )
 }
