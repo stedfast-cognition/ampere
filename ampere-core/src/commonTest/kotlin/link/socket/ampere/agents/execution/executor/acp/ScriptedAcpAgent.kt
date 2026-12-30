@@ -85,7 +85,7 @@ class ScriptedAcpAgent(
         val turn = ScriptedTurn(params)
         val stop = turn.script()
         if (turn.exited) return
-        respond(id, PromptResult.serializer(), PromptResult(stop.wire))
+        respond(id, PromptResult.serializer(), PromptResult(stop.wire, turn.usage))
     }
 
     private suspend fun <R> respond(id: JsonElement, serializer: SerializationStrategy<R>, result: R) {
@@ -119,6 +119,13 @@ class ScriptedAcpAgent(
         val sessionId: String get() = params.sessionId
 
         val promptText: String get() = params.prompt.mapNotNull { it.text }.joinToString("\n")
+
+        /** The `usage` the prompt's response will carry. */
+        var usage: JsonElement? = null
+
+        fun respondWith(usage: AcpUsage) {
+            this.usage = AcpJson.encodeToJsonElement(AcpUsage.serializer(), usage)
+        }
 
         var exited: Boolean = false
             private set

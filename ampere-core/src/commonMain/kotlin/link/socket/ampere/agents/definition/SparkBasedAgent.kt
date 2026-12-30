@@ -376,6 +376,7 @@ open class SparkBasedAgent<S : AgentState>(
             eventApi = _eventApi,
             actorId = id,
             runId = _runId,
+            executor = _executor,
         )
     }
 

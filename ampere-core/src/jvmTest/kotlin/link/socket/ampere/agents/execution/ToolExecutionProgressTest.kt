@@ -6,18 +6,24 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.config.AgentActionAutonomy
 import link.socket.ampere.agents.config.AgentConfiguration
 import link.socket.ampere.agents.domain.Urgency
+import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
+import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
 import link.socket.ampere.agents.domain.event.ToolEvent
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.reasoning.AgentLLMService
@@ -35,6 +41,7 @@ import link.socket.ampere.agents.execution.executor.AcpCodeExecutor
 import link.socket.ampere.agents.execution.executor.Executor
 import link.socket.ampere.agents.execution.executor.FunctionExecutor
 import link.socket.ampere.agents.execution.executor.RoutedExecutor
+import link.socket.ampere.agents.execution.executor.acp.AcpUsage
 import link.socket.ampere.agents.execution.executor.acp.InMemoryAcpTransport
 import link.socket.ampere.agents.execution.executor.acp.ScriptedAcpAgent
 import link.socket.ampere.agents.execution.executor.acp.SessionUpdate
@@ -48,10 +55,12 @@ import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
+import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.agent.bundled.WriteCodeAgent
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
 import link.socket.ampere.domain.ai.model.AIModel_Claude
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.trace.RunUsage
 import link.socket.ampere.util.systemFileSystem
 import okio.Path.Companion.toPath
 
@@ -140,6 +149,56 @@ class ToolExecutionProgressTest {
         assertEquals(started.invocationId, completed.invocationId)
         assertTrue(completed.success, "progress does not change the pair's verdict")
         assertNull(completed.errorMessage)
+    }
+
+    @Test
+    fun `a harness's reported spend is one model call on the run under the pair's invocation`() = runBlocking<Unit> {
+        val harness = harness { turn ->
+            turn.respondWith(AcpUsage(totalTokens = 86_368, inputTokens = 28, outputTokens = 356))
+            editTwoFiles(turn)
+        }
+        val executor = RoutedExecutor(
+            default = FunctionExecutor.create(),
+            bindings = mapOf(HARNESS_CODE_CHANGE_TOOL_ID to harness),
+        )
+        val tool = ToolHarnessCodeChange().copy(id = "doer/$HARNESS_CODE_CHANGE_TOOL_ID")
+
+        engine(executor).execute(tool, request())
+
+        val stored = runRecord().single { it.event is ProviderCallCompletedEvent }
+        val spend = stored.event as ProviderCallCompletedEvent
+        assertEquals(RUN_ID, stored.runId)
+        assertEquals(RUN_ID, spend.workflowId)
+        assertEquals(TokenUsage(inputTokens = 86_012, outputTokens = 356), spend.usage)
+        assertEquals(AGENT_ID, spend.agentId, "the agent that decided the step")
+        assertEquals("doer", spend.seat)
+        assertEquals(CognitivePhase.EXECUTE, spend.cognitivePhase)
+        assertEquals(HARNESS_ID, spend.executorId)
+        assertEquals(toolEvents().first().let { it as ToolEvent.ToolExecutionStarted }.invocationId, spend.invocationId)
+        assertTrue(spend.transportChoosesModel, "the harness named no model, so the ids are placeholders")
+        assertTrue(spend.success)
+        assertEquals(3, toolEvents().count { it is ToolEvent.ToolExecutionProgress }, "spend is not progress")
+        assertEquals(86_368, RunUsage.of(runRecord()).total.let { it.inputTokens + it.outputTokens })
+    }
+
+    @Test
+    fun `a cancelled dispatch still records what the harness spent`() = runBlocking<Unit> {
+        val prompted = CompletableDeferred<Unit>()
+        val harness = harness { turn ->
+            prompted.complete(Unit)
+            turn.awaitCancel()
+            turn.respondWith(AcpUsage(totalTokens = 500, inputTokens = 450, outputTokens = 50))
+            StopReason.CANCELLED
+        }
+
+        val dispatching = scope.launch { engine(harness).execute(ToolHarnessCodeChange(), request()) }
+        prompted.await()
+        dispatching.cancelAndJoin()
+
+        val spend = runRecord().mapNotNull { it.event as? ProviderCallCompletedEvent }.single()
+        assertEquals(TokenUsage(inputTokens = 450, outputTokens = 50), spend.usage)
+        assertEquals("Cancelled", spend.errorType)
+        assertFalse(spend.success)
     }
 
     @Test

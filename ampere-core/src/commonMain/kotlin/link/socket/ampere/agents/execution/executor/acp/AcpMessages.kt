@@ -117,10 +117,21 @@ data class FsCapabilities(
     val writeTextFile: Boolean = false,
 )
 
+/** Support for `token_usage` updates. The protocol spells it as an empty object. */
+@Serializable
+data object TokenUsageCapabilities
+
+/** Session features the client opts into. Null is "not supported", and is not written. */
+@Serializable
+data class ClientSessionCapabilities(
+    val tokenUsage: TokenUsageCapabilities? = null,
+)
+
 @Serializable
 data class ClientCapabilities(
     val fs: FsCapabilities = FsCapabilities(),
     val terminal: Boolean = false,
+    val session: ClientSessionCapabilities? = null,
 )
 
 /** `clientInfo` and `agentInfo`: who is on each end of the connection. */
@@ -209,8 +220,23 @@ data class PromptParams(
 @Serializable
 data class PromptResult(
     val stopReason: String,
+    /**
+     * What the turn spent, as the agent sent it. Kept undecoded because the protocol marks the
+     * field unstable: a shape this client cannot read is an unreported usage, never a failed turn.
+     */
+    val usage: JsonElement? = null,
 ) {
     val reason: StopReason? get() = StopReason.of(stopReason)
+
+    /** [usage] typed, or null when the agent sent none this client can read. */
+    val reportedUsage: AcpUsage?
+        get() = usage?.let { element ->
+            try {
+                AcpJson.decodeFromJsonElement(AcpUsage.serializer(), element)
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        }
 }
 
 enum class StopReason(val wire: String) {
@@ -242,7 +268,7 @@ data class SessionNotificationParams(
 /**
  * What an agent streams during a turn, discriminated on `sessionUpdate`.
  *
- * Four kinds are typed because the executor reads them; every other kind — thought chunks,
+ * Six kinds are typed because the executor reads them; every other kind — thought chunks,
  * user echoes, mode and command updates, kinds added after this was written — decodes as
  * [Other] and is ignored, never fatal. `kind` and `status` on a tool call are kept as
  * strings for the same reason: a value this client does not know is still a value.
@@ -295,6 +321,29 @@ sealed interface SessionUpdate {
         val entries: List<PlanEntry> = emptyList(),
     ) : SessionUpdate
 
+    /**
+     * What one model call of the turn spent, or several calls to one model (AMPR-562). Sent only to a client that advertised
+     * [ClientSessionCapabilities.tokenUsage], and unstable in the protocol.
+     */
+    @Serializable
+    data class TokenUsage(
+        @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+        override val sessionUpdate: String = TOKEN_USAGE,
+        val usage: AcpUsage,
+        val model: String? = null,
+    ) : SessionUpdate
+
+    /**
+     * How full the context is, and what the session has cost so far. `used` and `size` are the
+     * context's, not spend, so neither is typed; [cost] is cumulative for the session.
+     */
+    @Serializable
+    data class UsageUpdate(
+        @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+        override val sessionUpdate: String = USAGE_UPDATE,
+        val cost: AcpCost? = null,
+    ) : SessionUpdate
+
     /** A kind this client has no type for. */
     @Serializable
     data class Other(
@@ -307,6 +356,8 @@ sealed interface SessionUpdate {
         const val TOOL_CALL: String = "tool_call"
         const val TOOL_CALL_UPDATE: String = "tool_call_update"
         const val PLAN: String = "plan"
+        const val TOKEN_USAGE: String = "token_usage"
+        const val USAGE_UPDATE: String = "usage_update"
     }
 }
 
@@ -319,9 +370,76 @@ object SessionUpdateSerializer : JsonContentPolymorphicSerializer<SessionUpdate>
             SessionUpdate.TOOL_CALL -> SessionUpdate.ToolCall.serializer()
             SessionUpdate.TOOL_CALL_UPDATE -> SessionUpdate.ToolCallUpdate.serializer()
             SessionUpdate.PLAN -> SessionUpdate.Plan.serializer()
+            SessionUpdate.TOKEN_USAGE -> SessionUpdate.TokenUsage.serializer()
+            SessionUpdate.USAGE_UPDATE -> SessionUpdate.UsageUpdate.serializer()
             else -> SessionUpdate.Other.serializer()
         }
 }
+
+/**
+ * Token counts as an ACP agent reports them (AMPR-562), in whichever convention it uses.
+ *
+ * Two are in the wild. In one, `inputTokens` holds cached input and `totalTokens` is input plus
+ * output. In the other, cached input and thought tokens are left out of `inputTokens` and
+ * `outputTokens`, and only [totalTokens] has them. [spend] tells them apart; nothing else may
+ * add these fields up. Every count but the total may be missing.
+ */
+@Serializable
+data class AcpUsage(
+    val totalTokens: Long,
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val thoughtTokens: Long? = null,
+    val cachedReadTokens: Long? = null,
+    val cachedWriteTokens: Long? = null,
+) {
+
+    /**
+     * These counts as this repo keeps them: every input token in `input`, cached ones included,
+     * every output token in `output`, and the two adding up to [totalTokens] in either convention.
+     * Null when the total is not positive: a turn that ran spent something, so a zero is an agent
+     * that did not know.
+     */
+    fun spend(): TokenSpend? {
+        if (totalTokens <= 0) return null
+        val output = when {
+            outputTokens == null -> inputTokens?.let { totalTokens - it } ?: 0
+            totalTokens == (inputTokens ?: 0) + outputTokens -> outputTokens
+            else -> outputTokens + (thoughtTokens ?: 0)
+        }.coerceIn(0, totalTokens)
+        return TokenSpend(
+            input = totalTokens - output,
+            output = output,
+            cacheRead = cachedReadTokens,
+            cacheWrite = cachedWriteTokens,
+        )
+    }
+}
+
+/** Normalised counts: [cacheRead] and [cacheWrite] are parts of [input], null when not reported. */
+data class TokenSpend(
+    val input: Long,
+    val output: Long,
+    val cacheRead: Long? = null,
+    val cacheWrite: Long? = null,
+) {
+    operator fun plus(other: TokenSpend): TokenSpend = TokenSpend(
+        input = input + other.input,
+        output = output + other.output,
+        cacheRead = cacheRead.plusReported(other.cacheRead),
+        cacheWrite = cacheWrite.plusReported(other.cacheWrite),
+    )
+
+    private fun Long?.plusReported(other: Long?): Long? =
+        if (this == null && other == null) null else (this ?: 0) + (other ?: 0)
+}
+
+/** An amount of money in an ISO 4217 [currency]. */
+@Serializable
+data class AcpCost(
+    val amount: Double,
+    val currency: String,
+)
 
 /** The `kind` values ACP defines for a tool call. The fence reads them (AMPR-492). */
 object ToolKind {

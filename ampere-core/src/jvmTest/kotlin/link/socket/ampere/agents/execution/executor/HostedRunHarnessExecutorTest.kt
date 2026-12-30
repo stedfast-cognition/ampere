@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +20,15 @@ import link.socket.ampere.agents.domain.cognition.Spark
 import link.socket.ampere.agents.domain.event.AdmissionRecord
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.PlanEvent
+import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
 import link.socket.ampere.agents.domain.event.ToolEvent
 import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.environment.EnvironmentFileOperation
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.events.InMemoryEventDoor
 import link.socket.ampere.agents.events.StoredEvent
+import link.socket.ampere.agents.execution.executor.acp.AcpUsage
+import link.socket.ampere.agents.execution.executor.acp.HarnessPolicy
 import link.socket.ampere.agents.execution.executor.acp.InMemoryAcpTransport
 import link.socket.ampere.agents.execution.executor.acp.PermissionToolCall
 import link.socket.ampere.agents.execution.executor.acp.ScriptedAcpAgent
@@ -41,7 +45,10 @@ import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
 import link.socket.ampere.propel.CountingUpstreamLlmClient
 import link.socket.ampere.propel.HostedAgent
 import link.socket.ampere.propel.HostedRun
+import link.socket.ampere.propel.RunPolicy
+import link.socket.ampere.propel.RunQuotas
 import link.socket.ampere.propel.RunStatus
+import link.socket.ampere.propel.SeatQuota
 import link.socket.ampere.propel.fixedAnswer
 import link.socket.ampere.propel.goal
 import link.socket.ampere.propel.hostAnswers
@@ -221,6 +228,94 @@ class HostedRunHarnessExecutorTest {
         }
 
     // ========================================================================
+    // Token quotas (AMPR-562)
+    // ========================================================================
+
+    @Test
+    fun `a harness's reported usage trips the token quota before the next step`() = runBlocking<Unit> {
+        val run = openRun(
+            doerSparks = emptyList(),
+            steps = 2,
+            quotas = RunQuotas(tokens = 50_000),
+            reportsUsage = true,
+            script = {
+                respondWith(AcpUsage(totalTokens = 86_368, inputTokens = 28, outputTokens = 356))
+                addGreeting()
+            },
+        )
+        val result = run.execute()
+        run.close()
+
+        assertEquals(RunStatus.Partial, result.status, "${result.stepOutcomes}")
+        assertEquals(1, agent.prompts.size, "the second step never reached the harness")
+        val trip = assertNotNull(assertIs<StepOutcome.Failure>(result.stepOutcomes.last()).tripped)
+        assertEquals("Quota.Tokens", trip.rule)
+        assertTrue(trip.reason.contains("token quota reached"), trip.reason)
+        val spend = record(result.runId).events<ProviderCallCompletedEvent>().single { it.executorId != null }
+        assertEquals(HARNESS_ID, spend.executorId)
+        assertEquals(DOER_ID, spend.agentId)
+        assertEquals(DOER_ROLE.value, spend.seat)
+        val doer = assertNotNull(result.usage).byAgent.single { it.seat == DOER_ROLE.value }.usage
+        assertEquals(86_368, doer.inputTokens + doer.outputTokens, "the run's own account has it too")
+    }
+
+    @Test
+    fun `a silent harness is refused under a token quota without being spawned`() = runBlocking<Unit> {
+        for (quotas in listOf(
+            RunQuotas(tokens = 1_000_000),
+            RunQuotas(seats = listOf(SeatQuota(DOER_ROLE, tokens = 1_000_000))),
+        )) {
+            val run = openRun(doerSparks = emptyList(), quotas = quotas, script = { addGreeting() })
+            val result = run.execute()
+            run.close()
+
+            assertEquals(0, agent.initializations.size, "no agent was started")
+            val trip = assertNotNull(assertIs<StepOutcome.Failure>(result.stepOutcomes.single()).tripped)
+            assertTrue(trip.rule.startsWith("Quota.Tokens"), trip.rule)
+            assertTrue(trip.reason.contains("'$HARNESS_ID' does not report the tokens"), trip.reason)
+            assertEquals(0, record(result.runId).events<ToolEvent>().size, "nothing was dispatched")
+        }
+    }
+
+    @Test
+    fun `a refused harness step leaves the run's other steps to go on`() = runBlocking<Unit> {
+        val run = openRun(
+            doerSparks = emptyList(),
+            steps = 2,
+            quotas = RunQuotas(tokens = 1_000_000),
+            script = { addGreeting() },
+        )
+        val result = run.execute()
+        run.close()
+
+        val trips = result.stepOutcomes.map { assertNotNull(assertIs<StepOutcome.Failure>(it).tripped).reason }
+        assertEquals(2, trips.size, "each step was asked about, not skipped after the first: ${result.stepOutcomes}")
+        assertEquals(2, record(result.runId).events<PlanEvent.StepAdmitted>().size)
+    }
+
+    @Test
+    fun `the opt out admits a silent harness and a run with no token quota never asks`() = runBlocking<Unit> {
+        for ((quotas, policy) in listOf(
+            RunQuotas(tokens = 1_000_000) to HarnessPolicy(allowUnreportedSpend = true),
+            RunQuotas(steps = 5, usd = 5.0) to HarnessPolicy(),
+            RunQuotas.None to HarnessPolicy(),
+        )) {
+            File(checkout, "src/Greeting.kt").delete()
+            val run = openRun(
+                doerSparks = emptyList(),
+                quotas = quotas,
+                harnessPolicy = policy,
+                script = { addGreeting() },
+            )
+            val result = run.execute()
+            run.close()
+
+            assertEquals(RunStatus.Succeeded, result.status, "$quotas: ${result.stepOutcomes}")
+            assertEquals(1, agent.prompts.size)
+        }
+    }
+
+    // ========================================================================
     // Fixture
     // ========================================================================
 
@@ -233,6 +328,10 @@ class HostedRunHarnessExecutorTest {
         doerSparks: List<Spark>,
         harnessWorkspace: ExecutionWorkspace? = ExecutionWorkspace(baseDirectory = checkout.absolutePath),
         runWorkspace: ExecutionWorkspace? = null,
+        steps: Int = 1,
+        quotas: RunQuotas = RunQuotas.None,
+        harnessPolicy: HarnessPolicy = HarnessPolicy(),
+        reportsUsage: Boolean = false,
         script: suspend ScriptedAcpAgent.ScriptedTurn.() -> StopReason,
     ): HostedRun {
         val transport = InMemoryAcpTransport()
@@ -242,8 +341,10 @@ class HostedRunHarnessExecutorTest {
             displayName = "Fake ACP",
             transportFactory = { transport },
             observerFactory = { WalkingWorkspaceObserver(systemFileSystem, checkout.absolutePath.toPath()) },
+            policy = harnessPolicy,
             workspace = harnessWorkspace,
             readerScope = scope,
+            reportsUsage = reportsUsage,
         )
         val executor = RoutedExecutor(
             default = FunctionExecutor.create(),
@@ -254,7 +355,9 @@ class HostedRunHarnessExecutorTest {
             role = HOST_ROLE,
             aiConfiguration = AI_CONFIGURATION,
             upstreamLlmClient = CountingUpstreamLlmClient(
-                hostAnswers { planJson(planStep("Add a greeting", HARNESS_TOOL, DOER_ROLE.value)) },
+                hostAnswers {
+                    planJson(*Array(steps) { planStep("Add a greeting", HARNESS_TOOL, DOER_ROLE.value) })
+                },
             ),
         )
         val doer = HostedAgent(
@@ -280,8 +383,16 @@ class HostedRunHarnessExecutorTest {
             seats = mapOf(HOST_ROLE to host, DOER_ROLE to doer),
             goal = goal("Greet the user on start-up"),
             tools = setOf(ToolHarnessCodeChange()),
+            policy = RunPolicy(quotas = quotas),
             workspace = runWorkspace,
         )
+    }
+
+    /** Changes the greeting, so the step that asked for a change got one. */
+    private suspend fun ScriptedAcpAgent.ScriptedTurn.addGreeting(): StopReason {
+        File(checkout, "src/Greeting.kt").appendText("// ${agent.prompts.size}\n")
+        say("Added a greeting.")
+        return StopReason.END_TURN
     }
 
     private fun path(relative: String): String = File(checkout, relative).absolutePath

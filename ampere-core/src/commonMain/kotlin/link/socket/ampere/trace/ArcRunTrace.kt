@@ -106,6 +106,15 @@ data class ModelInvocationTrace(
     /** The hosted run's seat that made the call (AMPR-543). Null, and not encoded, for none. */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val seat: String? = null,
+    /**
+     * The coding harness whose whole turn this is (AMPR-562); [providerId] and [modelId] are then
+     * the harness's own id when it named no model. Null, and not encoded, for the agent's own call.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val executorId: String? = null,
+    /** The [ToolCallTrace.invocationId] the harness turn ran under. Null, and not encoded, as above. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val invocationId: String? = null,
 )
 
 @Serializable

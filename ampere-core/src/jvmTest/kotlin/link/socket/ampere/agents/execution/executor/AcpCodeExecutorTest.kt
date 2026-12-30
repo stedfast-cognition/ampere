@@ -29,7 +29,9 @@ import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.events.tickets.Ticket
 import link.socket.ampere.agents.events.tickets.TicketPriority
 import link.socket.ampere.agents.events.tickets.TicketType
+import link.socket.ampere.agents.execution.executor.acp.AcpCost
 import link.socket.ampere.agents.execution.executor.acp.AcpRemoteException
+import link.socket.ampere.agents.execution.executor.acp.AcpUsage
 import link.socket.ampere.agents.execution.executor.acp.HarnessPolicy
 import link.socket.ampere.agents.execution.executor.acp.InMemoryAcpTransport
 import link.socket.ampere.agents.execution.executor.acp.JsonRpcError
@@ -37,6 +39,7 @@ import link.socket.ampere.agents.execution.executor.acp.PermissionToolCall
 import link.socket.ampere.agents.execution.executor.acp.ScriptedAcpAgent
 import link.socket.ampere.agents.execution.executor.acp.SessionUpdate
 import link.socket.ampere.agents.execution.executor.acp.StopReason
+import link.socket.ampere.agents.execution.executor.acp.TokenUsageCapabilities
 import link.socket.ampere.agents.execution.executor.acp.ToolCallLocation
 import link.socket.ampere.agents.execution.executor.acp.ToolKind
 import link.socket.ampere.agents.execution.executor.acp.WalkingWorkspaceObserver
@@ -47,6 +50,7 @@ import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
 import link.socket.ampere.agents.execution.tools.ToolHarnessInvestigate
+import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.util.systemFileSystem
 import okio.Path.Companion.toPath
 
@@ -87,6 +91,7 @@ class AcpCodeExecutorTest {
         boundWorkspace: ExecutionWorkspace? = workspace,
         protocolVersion: Int = 1,
         startFailure: Throwable? = null,
+        reportsUsage: Boolean = false,
     ): AcpCodeExecutor {
         val queue = ArrayDeque(scripts.toList())
         return AcpCodeExecutor(
@@ -106,6 +111,7 @@ class AcpCodeExecutorTest {
             workspace = boundWorkspace,
             fileSystem = fs,
             readerScope = backgroundScope,
+            reportsUsage = reportsUsage,
         )
     }
 
@@ -589,6 +595,138 @@ class AcpCodeExecutorTest {
     }
 
     // ========================================================================
+    // What a turn spent
+    // ========================================================================
+
+    private fun List<ExecutionStatus>.spend(): ExecutionStatus.SpendReported =
+        filterIsInstance<ExecutionStatus.SpendReported>().single()
+
+    private fun usdSoFar(amount: Double) = SessionUpdate.UsageUpdate(cost = AcpCost(amount, "USD"))
+
+    @Test
+    fun `a turn that reports both ways is counted once from its token usage updates`() = runTest {
+        val executor = executor({
+            update(SessionUpdate.TokenUsage(usage = AcpUsage(1_000, 900, 100, cachedReadTokens = 600), model = HAIKU))
+            update(SessionUpdate.TokenUsage(usage = AcpUsage(2_000, 1_950, 50, cachedReadTokens = 900), model = HAIKU))
+            respondWith(AcpUsage(totalTokens = 3_000, inputTokens = 1_350, outputTokens = 150))
+            StopReason.END_TURN
+        })
+
+        val statuses = executor.execute(request(), tool).toList()
+
+        val spend = statuses.spend()
+        assertEquals(TokenUsage(2_850, 150, cacheReadInputTokens = 1_500), spend.usage)
+        assertEquals(HAIKU, spend.modelId)
+        assertEquals("anthropic", spend.providerId)
+        assertEquals(null, spend.errorType)
+        assertTrue(statuses.last().isClosed && statuses.indexOf(spend) == statuses.lastIndex - 1, "$statuses")
+        val capabilities = agents.single().initializations.single().clientCapabilities
+        assertEquals(TokenUsageCapabilities, capabilities.session?.tokenUsage)
+    }
+
+    @Test
+    fun `a turn that used two models names neither`() = runTest {
+        val executor = executor({
+            update(SessionUpdate.TokenUsage(usage = AcpUsage(100, 90, 10), model = HAIKU))
+            update(SessionUpdate.TokenUsage(usage = AcpUsage(200, 190, 10), model = "another-model"))
+            StopReason.END_TURN
+        })
+
+        val spend = executor.execute(request(), tool).toList().spend()
+
+        assertEquals(TokenUsage(280, 20), spend.usage)
+        assertEquals(null, spend.modelId)
+    }
+
+    @Test
+    fun `two turns on one session split its cumulative cost and a cost that fell starts over`() = runTest {
+        val costs = ArrayDeque(listOf(0.25, 0.75, 0.125))
+        val executor = executor({
+            update(usdSoFar(costs.removeFirst()))
+            respondWith(AcpUsage(totalTokens = 100))
+            StopReason.END_TURN
+        })
+
+        val spent = List(3) { executor.execute(request(), tool).toList().spend().usage.estimatedCost }
+
+        assertEquals(listOf<Double?>(0.25, 0.5, 0.125), spent)
+        assertEquals(1, agents.single().sessions.size, "one session served all three")
+    }
+
+    @Test
+    fun `a cost in another unit is not recorded as dollars`() = runTest {
+        val executor = executor({
+            update(SessionUpdate.UsageUpdate(cost = AcpCost(12.0, "credits")))
+            respondWith(AcpUsage(totalTokens = 100))
+            StopReason.END_TURN
+        })
+
+        assertEquals(TokenUsage(100, 0), executor.execute(request(), tool).toList().spend().usage)
+    }
+
+    @Test
+    fun `a timed out turn keeps the usage on the answer to its cancel`() = runTest {
+        val executor = executor(
+            {
+                awaitCancel()
+                respondWith(AcpUsage(totalTokens = 500, inputTokens = 450, outputTokens = 50))
+                StopReason.CANCELLED
+            },
+            policy = HarnessPolicy(promptTimeout = 5.seconds),
+        )
+
+        val spend = executor.execute(request(), tool).toList().spend()
+
+        assertEquals(TokenUsage(450, 50), spend.usage)
+        assertEquals("TimedOut", spend.errorType)
+    }
+
+    @Test
+    fun `a cancelled turn keeps its usage for the caller that can still record it`() = runTest {
+        val executor = executor({
+            awaitCancel()
+            respondWith(AcpUsage(totalTokens = 500, inputTokens = 450, outputTokens = 50))
+            StopReason.CANCELLED
+        })
+        val kept = CancelledSpend()
+
+        val collecting = launch(kept) { executor.execute(request(), tool).toList() }
+        awaitUntil("the turn to be in flight") { agents.isNotEmpty() && agents.single().prompts.size == 1 }
+        collecting.cancelAndJoin()
+
+        assertEquals(TokenUsage(450, 50), kept.reported?.usage)
+        assertEquals("Cancelled", kept.reported?.errorType)
+    }
+
+    @Test
+    fun `a declared harness hides its spend once a finished turn reported none`() = runTest {
+        val reports = ArrayDeque(listOf(true, false, true))
+        val declared = executor(
+            {
+                if (reports.removeFirst()) respondWith(AcpUsage(totalTokens = 100))
+                StopReason.END_TURN
+            },
+            reportsUsage = true,
+        )
+
+        val hidden = List(3) {
+            val statuses = declared.execute(request(), tool).toList()
+            statuses.any { it is ExecutionStatus.SpendReported } to declared.hidesSpend(tool)
+        }
+
+        assertEquals(listOf(true to false, false to true, true to true), hidden)
+    }
+
+    @Test
+    fun `a harness that never declared usage hides its spend unless the policy accepts it`() = runTest {
+        val undeclared = executor({ StopReason.END_TURN })
+        val accepted = executor({ StopReason.END_TURN }, policy = HarnessPolicy(allowUnreportedSpend = true))
+
+        assertTrue(undeclared.hidesSpend(tool))
+        assertFalse(accepted.hidesSpend(tool))
+    }
+
+    // ========================================================================
     // Sessions, the workspace, health
     // ========================================================================
 
@@ -703,5 +841,6 @@ class AcpCodeExecutorTest {
 
     private companion object {
         const val EXECUTOR_ID = "fake-acp"
+        const val HAIKU = "claude-haiku-4-5-20251001"
     }
 }

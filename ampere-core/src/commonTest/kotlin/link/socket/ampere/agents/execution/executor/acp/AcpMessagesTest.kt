@@ -168,4 +168,93 @@ class AcpMessagesTest {
 
         assertEquals("s", params.sessionId)
     }
+
+    // ==================== Usage (AMPR-562) ====================
+
+    @Test
+    fun `a response usage that leaves cached input out counts as its total`() {
+        // The turn AMPR-540 captured: input plus output is 384 of the 86368 tokens it spent.
+        val result = AcpJson.decodeFromString(
+            PromptResult.serializer(),
+            """{"stopReason":"end_turn","usage":{"inputTokens":28,"outputTokens":356,"totalTokens":86368,""" +
+                """"cachedReadTokens":69951,"cachedWriteTokens":16033}}""",
+        )
+
+        val spend = result.reportedUsage?.spend()
+
+        assertEquals(TokenSpend(input = 86_012, output = 356, cacheRead = 69_951, cacheWrite = 16_033), spend)
+        assertEquals(86_368, spend!!.input + spend.output)
+    }
+
+    @Test
+    fun `thought tokens kept outside the output are added to it`() {
+        val spend = AcpUsage(totalTokens = 1_000, inputTokens = 100, outputTokens = 50, thoughtTokens = 30).spend()
+
+        assertEquals(TokenSpend(input = 920, output = 80), spend)
+    }
+
+    @Test
+    fun `a usage whose total is input plus output is kept as it is`() {
+        // The protocol's own convention: cached input and thoughts are parts, not extras.
+        val spend = AcpUsage(
+            totalTokens = 21_000,
+            inputTokens = 18_000,
+            outputTokens = 3_000,
+            thoughtTokens = 500,
+            cachedReadTokens = 12_000,
+        ).spend()
+
+        assertEquals(TokenSpend(input = 18_000, output = 3_000, cacheRead = 12_000), spend)
+    }
+
+    @Test
+    fun `counts the agent left out never change the total and a zero total is no report`() {
+        assertEquals(TokenSpend(input = 70, output = 0), AcpUsage(totalTokens = 70).spend())
+        assertEquals(TokenSpend(input = 50, output = 20), AcpUsage(totalTokens = 70, inputTokens = 50).spend())
+        assertEquals(TokenSpend(input = 50, output = 20), AcpUsage(totalTokens = 70, outputTokens = 20).spend())
+        assertNull(AcpUsage(totalTokens = 0, inputTokens = 0, outputTokens = 0).spend())
+    }
+
+    @Test
+    fun `a usage this client cannot read is unreported and the turn still ends`() {
+        val result = AcpJson.decodeFromString(
+            PromptResult.serializer(),
+            """{"stopReason":"end_turn","usage":{"tokens":"many"}}""",
+        )
+
+        assertEquals(StopReason.END_TURN, result.reason)
+        assertNull(result.reportedUsage)
+    }
+
+    @Test
+    fun `token usage and usage updates decode as the protocol writes them`() {
+        fun update(json: String) = AcpJson.decodeFromString(SessionUpdate.serializer(), json)
+
+        val tokens = assertIs<SessionUpdate.TokenUsage>(
+            update(
+                """{"sessionUpdate":"token_usage","model":"model-1","usage":{"totalTokens":21000,""" +
+                    """"inputTokens":18000,"outputTokens":3000,"cachedReadTokens":null}}""",
+            ),
+        )
+        val context = assertIs<SessionUpdate.UsageUpdate>(
+            update(
+                """{"sessionUpdate":"usage_update","used":53000,"size":200000,""" +
+                    """"cost":{"amount":1.2,"currency":"USD"}}""",
+            ),
+        )
+
+        assertEquals("model-1", tokens.model)
+        assertEquals(TokenSpend(input = 18_000, output = 3_000), tokens.usage.spend())
+        assertEquals(AcpCost(1.2, "USD"), context.cost)
+    }
+
+    @Test
+    fun `the token usage capability is written as an empty object`() {
+        val encoded = AcpJson.encodeToString(
+            ClientCapabilities.serializer(),
+            ClientCapabilities(session = ClientSessionCapabilities(tokenUsage = TokenUsageCapabilities)),
+        )
+
+        assertEquals("""{"session":{"tokenUsage":{}}}""", encoded)
+    }
 }

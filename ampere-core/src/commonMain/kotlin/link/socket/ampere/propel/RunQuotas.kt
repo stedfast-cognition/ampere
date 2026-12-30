@@ -39,8 +39,10 @@ import link.socket.ampere.roster.RoleId
  * @property tokens The most tokens the run may spend across every call filed under it, from
  *   PERCEIVE on: the sum of `inputTokens + outputTokens`. A call whose transport reported no
  *   counts adds nothing, so this caps only what was reported. A decision call counts too
- *   (AMPR-544), whether a decision endpoint or a model answered it. A coding harness's turn
- *   reports no usage and does not.
+ *   (AMPR-544), whether a decision endpoint or a model answered it. So does a coding harness's
+ *   turn, by the tokens the harness reported for it (AMPR-562). A step on a harness that
+ *   reports none is refused while this or that seat's [SeatQuota.tokens] is set, as that
+ *   step's ordinary failure, unless its `HarnessPolicy.allowUnreportedSpend` says otherwise.
  * @property wallClock How long the run may go on: from its first persisted event to now,
  *   both read off the seat's door clock — the clock that stamps `recorded_at` — so a test
  *   that pins time pins this too.
@@ -51,7 +53,8 @@ import link.socket.ampere.roster.RoleId
  *   [tokens]: the sum of the cost on each one's record, which for a model call is what its
  *   transport reported or, failing that, Ampere's bundled price for the model. A call with
  *   no cost on its record adds nothing, however many tokens it used, so a run that may make
- *   one wants a [tokens] quota beside this one.
+ *   one wants a [tokens] quota beside this one. A harness that reports no cost is such a call,
+ *   and is not refused on this quota's account.
  * @property seats Ceilings on single seats' spend (AMPR-544), at most one per role. Each is
  *   checked beside the run-wide quotas, before that seat's own steps only. `RunHost.open`
  *   refuses one for a role the roster does not have.

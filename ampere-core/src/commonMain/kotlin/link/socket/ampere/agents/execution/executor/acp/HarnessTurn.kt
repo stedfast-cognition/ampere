@@ -39,6 +39,11 @@ class HarnessTurn(
     private val served = linkedSetOf<String>()
     private val recorded = mutableListOf<Refusal>()
 
+    /** The turn's `token_usage` updates added up, one per model call; null until one arrives. */
+    private var streamedSpend: TokenSpend? = null
+    private val streamedModels = mutableSetOf<String?>()
+    private var responseSpend: TokenSpend? = null
+
     /** What a refused permission request was refused for, so the outcome can say which error it is. */
     enum class RefusalKind {
         /** A path outside the workspace or the spark's file access scope. */
@@ -78,6 +83,27 @@ class HarnessTurn(
     /** The permission requests this turn refused, each with its reason and kind. */
     val refusals: List<Refusal>
         get() = recorded
+
+    /**
+     * The tokens the turn spent, or null when the agent reported none (AMPR-562). A turn that
+     * streamed `token_usage` is counted from those updates and otherwise from the response:
+     * both describe the same calls, so they are never added.
+     */
+    val spend: TokenSpend?
+        get() = streamedSpend ?: responseSpend
+
+    /** The one model every counted call named, or null when none did or they differ. */
+    val model: String?
+        get() = streamedModels.singleOrNull()
+
+    /** The latest cumulative cost of the whole session in US dollars, or null when none was reported. */
+    var sessionCostUsd: Double? = null
+        private set
+
+    /** What the prompt's response says the turn spent. */
+    fun recordResult(result: PromptResult) {
+        responseSpend = result.reportedUsage?.spend()
+    }
 
     /** The operation the agent reported for [relativePath], or null when it reported none. */
     fun operationFor(relativePath: String): EnvironmentFileOperation? = edited[relativePath]
@@ -122,6 +148,18 @@ class HarnessTurn(
             update.kind?.let { state.kind = it }
             update.title?.let { state.title = it }
             statusesFor(state, update.locations.orEmpty(), update.content.orEmpty(), isNew = false)
+        }
+        is SessionUpdate.TokenUsage -> {
+            update.usage.spend()?.let { spent ->
+                streamedSpend = streamedSpend?.plus(spent) ?: spent
+                streamedModels += update.model?.takeIf { it.isNotBlank() }
+            }
+            emptyList()
+        }
+        is SessionUpdate.UsageUpdate -> {
+            update.cost?.takeIf { it.currency.equals(USD, ignoreCase = true) && it.amount.isFinite() }
+                ?.let { sessionCostUsd = it.amount }
+            emptyList()
         }
         is SessionUpdate.Other -> emptyList()
     }
@@ -178,5 +216,9 @@ class HarnessTurn(
         ToolKind.DELETE -> EnvironmentFileOperation.DELETE
         ToolKind.MOVE -> EnvironmentFileOperation.RENAME
         else -> EnvironmentFileOperation.MODIFY
+    }
+
+    private companion object {
+        const val USD = "USD"
     }
 }

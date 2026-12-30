@@ -4,6 +4,8 @@ import kotlinx.datetime.Instant
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.environment.EnvironmentFileOperation
 import link.socket.ampere.agents.execution.executor.ExecutorId
+import link.socket.ampere.api.model.TokenUsage
+import link.socket.ampere.domain.ai.provider.ProviderId
 
 /**
  * Standardized progress updates during execution.
@@ -89,6 +91,32 @@ sealed interface ExecutionStatus : Status {
         override val executorId: ExecutorId,
         override val timestamp: Instant,
         val detail: String,
+    ) : ExecutionStatus {
+
+        override val isClosed: Boolean = false
+    }
+
+    /**
+     * What the work the executor is about to finish spent on model calls that nothing else
+     * records (AMPR-562): a coding harness's own calls, one status per turn.
+     *
+     * The [ToolExecutionEngine][link.socket.ampere.agents.execution.ToolExecutionEngine]
+     * publishes it as a `ProviderCallCompletedEvent`, so a run's quotas and usage count it. Only
+     * counts the harness reported are here, never an estimate.
+     *
+     * @property providerId The maker of [modelId], or null when it is not one Ampere knows.
+     * @property modelId The one model that did the work, or null when none or several were named.
+     * @property latencyMs How long the turn took.
+     * @property errorType How the turn was cut short, or null when it ran to its end.
+     */
+    data class SpendReported(
+        override val executorId: ExecutorId,
+        override val timestamp: Instant,
+        val usage: TokenUsage,
+        val providerId: ProviderId? = null,
+        val modelId: String? = null,
+        val latencyMs: Long,
+        val errorType: String? = null,
     ) : ExecutionStatus {
 
         override val isClosed: Boolean = false

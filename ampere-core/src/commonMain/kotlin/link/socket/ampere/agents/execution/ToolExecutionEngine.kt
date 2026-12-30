@@ -20,6 +20,7 @@ import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.PermissionDeniedEvent
 import link.socket.ampere.agents.domain.event.PermissionDeniedReason
+import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
 import link.socket.ampere.agents.domain.event.ToolEvent
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepository
@@ -29,6 +30,7 @@ import link.socket.ampere.agents.domain.status.ExecutionStatus
 import link.socket.ampere.agents.environment.EnvironmentFileOperation
 import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.utils.generateUUID
+import link.socket.ampere.agents.execution.executor.CancelledSpend
 import link.socket.ampere.agents.execution.executor.Executor
 import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.agents.execution.executor.McpExecutor
@@ -41,6 +43,7 @@ import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.agents.tools.mcp.McpCallArguments
 import link.socket.ampere.agents.tools.mcp.McpToolExecutor
 import link.socket.ampere.agents.tools.mcp.ServerManager
+import link.socket.ampere.domain.ai.provider.ProviderId
 import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.upstreamRefusal
 import link.socket.ampere.plug.PlugManifest
@@ -49,6 +52,7 @@ import link.socket.ampere.plug.permission.PlugPermission
 import link.socket.ampere.plug.permission.PlugPermissionGate
 import link.socket.ampere.plug.permission.PlugToolCall
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.roster.SeatTool
 
 /**
  * Engine for executing tools with LLM-generated parameters.
@@ -528,9 +532,19 @@ class ToolExecutionEngine(
                     val typedRequest = runScopedRequest as ExecutionRequest<ExecutionContext>
 
                     val statusFlow = executor.execute(typedRequest, typedTool)
-                    val finalStatus = statusFlow
-                        .onEach { status -> publishToolProgress(progress, status) }
-                        .last()
+                    val cancelled = CancelledSpend()
+                    val finalStatus = try {
+                        withContext(cancelled) {
+                            statusFlow
+                                .onEach { status ->
+                                    publishToolProgress(progress, status)
+                                    if (status is ExecutionStatus.SpendReported) publishSpend(progress, status)
+                                }
+                                .last()
+                        }
+                    } finally {
+                        cancelled.reported?.let { publishSpend(progress, it) }
+                    }
 
                     when (finalStatus) {
                         is ExecutionStatus.Completed -> finalStatus.result
@@ -652,6 +666,8 @@ class ToolExecutionEngine(
      */
     private fun ExecutionStatus.asProgress(): ProgressDescription? = when (this) {
         is ExecutionStatus.Started -> null
+        // Spend, not progress: it goes out as a model call (see publishSpend).
+        is ExecutionStatus.SpendReported -> null
         is ExecutionStatus.Planning -> ProgressDescription(kind = "Planning", detail = strategy)
         is ExecutionStatus.Analyzing -> ProgressDescription(kind = "Analyzing", detail = description)
         is ExecutionStatus.Writing -> ProgressDescription(
@@ -704,6 +720,52 @@ class ToolExecutionEngine(
                         detail = described.detail,
                         filePath = described.filePath,
                         operation = described.operation,
+                    ),
+                    runId = progress.dispatchRunId,
+                )
+            } catch (_: Exception) {
+                // Deliberate; see the KDoc above.
+            }
+        }
+    }
+
+    /**
+     * What a harness's turn spent, as the model call the run's quotas, trace and usage already
+     * count (AMPR-562): under the run, the deciding agent and its seat, naming the harness and
+     * the pair it ran between.
+     *
+     * The seat is the one the tool id names. A hosted run offers every seat's tool as
+     * `<seat>/<tool>`, and outside one a tool id is bare. A harness that named no model leaves
+     * its own id as the placeholder, flagged `transportChoosesModel` so no reader takes it for one.
+     *
+     * Under [NonCancellable] and best-effort, as [publishToolProgress] is. A failed write is
+     * reported by the door.
+     */
+    private suspend fun publishSpend(progress: ProgressScope, spend: ExecutionStatus.SpendReported) {
+        val door = eventApi ?: return
+        withContext(NonCancellable) {
+            try {
+                door.publish(
+                    ProviderCallCompletedEvent(
+                        eventId = generateUUID("harness-spend", progress.invocationId),
+                        timestamp = spend.timestamp,
+                        eventSource = EventSource.Agent(door.agentId),
+                        workflowId = progress.dispatchRunId,
+                        agentId = actorId,
+                        cognitivePhase = CognitivePhase.EXECUTE,
+                        providerId = when {
+                            spend.modelId == null -> spend.executorId
+                            else -> spend.providerId ?: UNKNOWN_MAKER
+                        },
+                        modelId = spend.modelId ?: spend.executorId,
+                        usage = spend.usage,
+                        latencyMs = spend.latencyMs,
+                        success = spend.errorType == null,
+                        errorType = spend.errorType,
+                        transportChoosesModel = spend.modelId == null,
+                        seat = SeatTool.parse(progress.tool.id)?.seat?.value,
+                        executorId = progress.performer,
+                        invocationId = progress.invocationId,
                     ),
                     runId = progress.dispatchRunId,
                 )
@@ -947,6 +1009,9 @@ class ToolExecutionEngine(
          * [Executor].
          */
         const val MCP_EXECUTOR_ID: ExecutorId = McpExecutor.DEFAULT_ID
+
+        /** The `providerId` of a harness turn whose model is named and is not in the catalogue. */
+        private const val UNKNOWN_MAKER: ProviderId = "unknown"
     }
 }
 

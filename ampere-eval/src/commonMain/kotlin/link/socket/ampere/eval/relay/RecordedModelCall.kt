@@ -105,7 +105,8 @@ data class DecodedModelCalls(
  * relay's reason is unavailable for it. Everything the recorded call is actually measured
  * on — provider, model, usage, success — is read off the completion either way.
  *
- * Non-model events are ignored. Calls are enumerated in completion order, which
+ * Non-model events are ignored, and so is a completion with an `executorId`: a coding harness's
+ * turn (AMPR-562) never went through the relay, so there is no routing decision to replay. Calls are enumerated in completion order, which
  * is call order for the sequential, deterministic runs evals replay.
  */
 fun Trace.decodeModelCalls(json: Json = DEFAULT_JSON): DecodedModelCalls {
@@ -129,7 +130,9 @@ fun Trace.decodeModelCalls(json: Json = DEFAULT_JSON): DecodedModelCalls {
 
     val starts = decoded.filterIsInstance<ProviderCallStartedEvent>().toMutableList()
 
-    val calls = decoded.filterIsInstance<ProviderCallCompletedEvent>().map { completed ->
+    val relayCalls = decoded.filterIsInstance<ProviderCallCompletedEvent>().filter { it.executorId == null }
+
+    val calls = relayCalls.map { completed ->
         val start = starts.firstOrNull { candidate ->
             candidate.timestamp <= completed.timestamp &&
                 candidate.workflowId == completed.workflowId &&

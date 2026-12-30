@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.Urgency
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
+import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.provider.ProviderId
 import link.socket.ampere.llm.UpstreamRefusal
@@ -174,6 +175,20 @@ data class ProviderCallCompletedEvent(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val finishReason: String? = null,
+    /**
+     * The `Executor.id` of the coding harness whose turn this is (AMPR-562). One such event
+     * stands for every model call of the turn, has no [ProviderCallStartedEvent], and was not
+     * routed by the relay. [transportChoosesModel] is true on it when the harness named no one
+     * model. Null for a call the agent made itself.
+     *
+     * Never encoded while null, so such a call is stored byte-identical to one written before
+     * this field existed.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val executorId: ExecutorId? = null,
+    /** The tool call the harness turn ran under: its `ToolEvent` pair's id. Null, and not encoded, as above. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val invocationId: String? = null,
 ) : TelemetryEvent {
 
     override val eventType: EventType = EVENT_TYPE
@@ -183,6 +198,10 @@ data class ProviderCallCompletedEvent(
         formatSource: (EventSource) -> String,
     ): String = buildString {
         when {
+            executorId != null -> {
+                append("Harness turn ${if (success) "completed" else "cut short"}: $executorId")
+                if (!transportChoosesModel) append(" on $providerId/$modelId")
+            }
             !transportChoosesModel ->
                 append("LLM call ${if (success) "completed" else "failed"}: $providerId/$modelId")
             success -> append("LLM call completed: model not reported by transport")

@@ -194,7 +194,9 @@ class ArcTraceProjection(
                     ?: return@mapNotNull null
                 val start = decoded.causedBy?.let(startsByEventId::get)
                     ?: unpairedStarts.firstOrNull { candidate ->
-                        candidate.timestamp <= completed.timestamp &&
+                        // A harness turn has no start, and must not take another call's (AMPR-562).
+                        completed.executorId == null &&
+                            candidate.timestamp <= completed.timestamp &&
                             candidate.workflowId == completed.workflowId &&
                             candidate.agentId == completed.agentId &&
                             candidate.providerId == completed.providerId &&
@@ -231,6 +233,8 @@ class ArcTraceProjection(
                     cacheReadInputTokens = completed.usage.cacheReadInputTokens,
                     cacheWriteInputTokens = completed.usage.cacheWriteInputTokens,
                     seat = completed.seat,
+                    executorId = completed.executorId,
+                    invocationId = completed.invocationId,
                 )
 
                 val cost = costByModel[completed.modelId] ?: CostPolicy.Metered

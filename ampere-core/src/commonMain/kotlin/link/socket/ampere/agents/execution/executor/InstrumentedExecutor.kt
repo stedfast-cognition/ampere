@@ -45,6 +45,8 @@ class InstrumentedExecutor(
         return delegateExecutor.performHealthCheck()
     }
 
+    override fun hidesSpend(tool: Tool<*>): Boolean = delegateExecutor.hidesSpend(tool)
+
     override suspend fun execute(
         request: ExecutionRequest<*>,
         tool: Tool<*>,
