@@ -13,11 +13,12 @@ tracked_sources:
   - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/dispatch/TicketContext.kt
   - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/dispatch/AgentLauncher.kt
   - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/dispatch/RunSupervisor.kt
+  - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/dispatch/AgentRunResult.kt
   - ampere-core/src/jvmMain/kotlin/link/socket/ampere/agents/execution/dispatch/RepairReports.kt
   - ampere-work-linear/src/commonMain/kotlin/link/socket/ampere/work/linear/LinearDispatchWorkSource.kt
   - ampere-cli/src/jvmMain/kotlin/link/socket/ampere/DispatchCommand.kt
 related: [DispatchJournal, CancellationAddress, StartupReconciliation, TicketConventions, ChassisSpi, VerificationManifest]
-last_verified: 2026-10-31
+last_verified: 2026-12-29
 ---
 
 # Switchboard
@@ -74,7 +75,9 @@ past what operators could reach.
 - `WorktreeProvisioner.kt` — `git worktree add` on the suggested branch.
   `TicketContext.kt` — the ticket file at `.context/attachments/…`.
   `AgentLauncher.kt` — the launch template, the gate, the worktree pin.
-  `RunSupervisor.kt` — the silence rule.
+  `RunSupervisor.kt` — the silence rule. `AgentRunResult.kt` — what a run reported about
+  itself (turns, tokens, cost, closing message), read back from its log by the launch
+  spec's `resultReader`; `ClaudeCodeResultReader` is the one `claudeCode()` sets.
 - `Switchboard.settleByVerification` — the Breaker's place in the loop: forge lookup,
   `VERIFYING` gate by gate, then surface, repair or escalate. `SwitchboardVerification`
   carries the `ManifestSource` and the `GateRunner` (both in `agents/execution/verify/`,
@@ -135,6 +138,13 @@ past what operators could reach.
   `verified:` comment linking the request. Never Done, no label added or removed — so
   a gate a person applied mid-run still stands. A Switchboard built without
   `SwitchboardVerification` escalates every clean exit instead of surfacing it.
+- **Settlement never reads what the agent reported.** `AgentRun.result` is recorded — on
+  the run's second `AGENT_RUNNING` record, on `AgentRunStopped`, on the console — and
+  `settle` is handed the run without it. A result that is missing, truncated or claims
+  success changes nothing about how the dispatch ends.
+- **The closing message stays on the supervisor host.** Clipped to 4,000 characters, it is
+  written beside the run's log as `<worktree>.attempt-<n>.message.md`. The journal carries
+  that path; the event and the work source carry neither the path nor the text.
 - **A host failure never spends a repair attempt.** Only `AGENT_FAILURE` relaunches the
   agent; `HOST_FAILURE`, `REFUSED`, `INCOMPLETE` and `INTERRUPTED` escalate at once.
 - **A repair run is a dispatch run**: same worktree, same gate, `AGENT_RUNNING` with its
@@ -157,7 +167,8 @@ past what operators could reach.
   down gracefully.
 - **Use another agent** — `AgentLaunchSpec(command = listOf(…, "{model}", "{prompt}"))`
   with the placeholders `{model}`, `{effort}`, `{prompt}`, `{ticket}`, `{worktree}`,
-  `{context}`. The default is Claude Code, headless, streaming JSON so the silence rule
+  `{context}`, and a `resultReader` if its output ends in a result worth recording. The
+  default is Claude Code, headless, streaming JSON so the silence rule
   has output to measure.
 - **Add a ready rule** — a `RefusalReason` member and a check in
   `ReadyQueueEvaluator.evaluate`, in the order the enum states; the candidate is
@@ -192,5 +203,11 @@ past what operators could reach.
 - *Surfacing with `markStatus(VERIFYING)`* — moving to review is not a stop, so
   `markStatus` clears every gate label; `surfaceForReview` is a raw transition that
   leaves labels alone.
+- *Reading Claude Code's `usage` as the run's tokens* — it covers one stretch of the main
+  model, while `total_cost_usd` covers every model since the session began. `modelUsage`
+  is the count that matches the cost. `num_turns` and `duration_ms` cover one stretch too,
+  so they are summed over the run's result records.
+- *Reading the result from the top of the log* — a repair run appends to the first run's
+  log, so a repair that reported nothing would be credited with the first run's result.
 - *Running the gates before asking the forge* — a run with no merge request would
   spend a full verification only to escalate anyway.

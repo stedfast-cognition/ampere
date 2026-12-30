@@ -27,6 +27,7 @@ import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.bus.subscribe
 import link.socket.ampere.agents.events.subscription.Subscription
 import link.socket.ampere.agents.execution.process.CancellationAddress
+import link.socket.ampere.api.model.TokenUsage
 
 /**
  * The claim-record journal's contract (AMPR-307, AMPR-291 mechanism M-A).
@@ -122,6 +123,36 @@ class DispatchJournalTest {
         assertEquals(address, read.entries.single().agentAddress, "the cancellation address is the recovery handle")
         assertTrue(read.quarantined.isEmpty())
         assertFalse(read.cleanShutdown)
+    }
+
+    @Test
+    fun `a line written before runs were recorded still reads, and a run round-trips`() = runBlocking<Unit> {
+        val dir = tempDir()
+        // Verbatim from the schema before AMPR-534: no `run` key at all.
+        seed(
+            dir,
+            listOf(
+                """{"kind":"dispatch","record":{"ticketId":"AMPR-1","supervisorInstanceId":"$INSTANCE",""" +
+                    """"worktreePath":"/tmp/worktrees/AMPR-1","branchName":"miley/ampr-1","phase":"AGENT_RUNNING",""" +
+                    """"recordedAt":"2023-11-14T22:13:20Z","agentAddress":null,"mergeRequestUrl":null,"gate":null}}""",
+            ),
+        )
+        val run = AgentRunRecord(
+            attempt = 1,
+            model = "opus",
+            effort = "high",
+            turns = 12,
+            usage = TokenUsage(inputTokens = 100, outputTokens = 5, estimatedCost = 0.25, cacheReadInputTokens = 60),
+            durationMillis = 4_200,
+            messageFile = "/tmp/runs/ampr-1.attempt-1.message.md",
+        )
+        val current = record("AMPR-1", phase = DispatchPhase.AGENT_RUNNING).copy(run = run)
+
+        journal(dir).append(current)
+
+        val read = journal(dir).readAll()
+        assertTrue(read.quarantined.isEmpty())
+        assertEquals(listOf(record("AMPR-1", phase = DispatchPhase.AGENT_RUNNING), current), read.entries)
     }
 
     @Test

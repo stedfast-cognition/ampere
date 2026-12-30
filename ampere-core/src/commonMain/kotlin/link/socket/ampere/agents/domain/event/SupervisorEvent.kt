@@ -3,6 +3,7 @@ package link.socket.ampere.agents.domain.event
 import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 import link.socket.ampere.agents.domain.Urgency
+import link.socket.ampere.agents.execution.dispatch.AgentRunRecord
 import link.socket.ampere.agents.execution.dispatch.AgentStop
 import link.socket.ampere.agents.execution.dispatch.BranchVerdict
 import link.socket.ampere.agents.execution.dispatch.ClaimVerdict
@@ -13,6 +14,7 @@ import link.socket.ampere.agents.execution.dispatch.RefusalReason
 import link.socket.ampere.agents.execution.dispatch.WorktreeVerdict
 import link.socket.ampere.agents.execution.process.TerminationOutcome
 import link.socket.ampere.agents.execution.verify.VerificationVerdict
+import link.socket.ampere.api.model.TokenUsage
 
 /**
  * What the supervisor's claim-record journal wrote, carried on the `EventSerialBus`
@@ -314,6 +316,11 @@ sealed interface SupervisorEvent : Event {
      * @property exitCode The agent's exit status, when one could be read.
      * @property termination What stopping the group did, when the supervisor stopped
      *   it ([AgentStop.SILENCED] or [AgentStop.SHUTDOWN]).
+     * @property attempt 0 for the agent's first run, n for its n-th repair.
+     * @property model The model the run was launched with. Null on events recorded before
+     *   AMPR-534, as is [effort].
+     * @property turns Turns the agent reported; null when it reported none, as are [usage]
+     *   and [durationMillis]. What it wrote is never carried here.
      */
     @Serializable
     data class AgentRunStopped(
@@ -326,6 +333,12 @@ sealed interface SupervisorEvent : Event {
         val exitCode: Int? = null,
         val processGroupId: Long? = null,
         val termination: TerminationOutcome? = null,
+        val attempt: Int = 0,
+        val model: String? = null,
+        val effort: String? = null,
+        val turns: Int? = null,
+        val usage: TokenUsage? = null,
+        val durationMillis: Long? = null,
         override val urgency: Urgency = if (stop == AgentStop.EXITED) Urgency.LOW else Urgency.HIGH,
     ) : SupervisorEvent {
 
@@ -338,6 +351,9 @@ sealed interface SupervisorEvent : Event {
             append("Agent for $ticketId stopped: ${stop.name}")
             exitCode?.let { append(" (exit $it)") }
             termination?.let { append(", group ${it.name}") }
+            if (attempt > 0) append(", repair $attempt")
+            listOfNotNull(model, effort).takeIf { it.isNotEmpty() }?.let { append(" — ${it.joinToString("/")}") }
+            AgentRunRecord.describeSpend(turns, usage)?.let { append(" ($it)") }
             append(" [$instanceId]")
         }
 

@@ -22,6 +22,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import link.socket.ampere.agents.domain.event.SupervisorEvent
+import link.socket.ampere.agents.events.InMemoryEventApi
+import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.execution.dispatch.FakeDispatchWorkSource.Companion.GATE_AWAITING_VERDICT
 import link.socket.ampere.agents.execution.dispatch.FakeDispatchWorkSource.Companion.RESEARCH
 import link.socket.ampere.agents.execution.dispatch.FakeDispatchWorkSource.Companion.ticket
@@ -40,6 +43,7 @@ import link.socket.ampere.agents.execution.verify.PreconditionChecker
 import link.socket.ampere.agents.execution.verify.PreconditionPredicate
 import link.socket.ampere.agents.execution.verify.SideEffects
 import link.socket.ampere.agents.execution.verify.VerifyManifest
+import link.socket.ampere.api.model.TokenUsage
 
 /**
  * The dispatch pipeline end to end, short of a real work source and a real agent
@@ -73,6 +77,7 @@ class SwitchboardTest {
         val source = FakeDispatchWorkSource()
         val git = RecordingGit()
         val notes = CopyOnWriteArrayList<String>()
+        val stopped = CopyOnWriteArrayList<AgentRun>()
         val dispatched = CompletableDeferred<CancellationAddress>()
 
         val journalFile: Path get() = journalDir.resolve("$INSTANCE.${DispatchJournal.EXTENSION}")
@@ -83,6 +88,8 @@ class SwitchboardTest {
             silenceLimit: Duration = 10.minutes,
             verification: SwitchboardVerification? = verification(gate("trivial", "true")),
             maxRepairAttempts: Int = SwitchboardConfig.DEFAULT_MAX_REPAIR_ATTEMPTS,
+            resultReader: AgentRunResultReader? = ClaudeCodeResultReader,
+            eventApi: AgentEventApi? = null,
         ): Switchboard = Switchboard(
             config = SwitchboardConfig(
                 wave = "w1",
@@ -98,14 +105,20 @@ class SwitchboardTest {
                 AgentLaunchSpec(
                     command = listOf("/bin/sh", "-c", agent, "agent", "{model}", "{effort}", "{context}", "{ticket}"),
                     environment = mapOf("PROBE" to probe.toString(), "JOURNAL" to journalFile.toString()),
+                    resultReader = resultReader,
                 ),
             ),
             supervisor = RunSupervisor(silenceLimit = silenceLimit, pollInterval = 50.milliseconds, grace = 2.seconds),
             mergeRequests = mergeRequests,
             verification = verification,
+            eventApi = eventApi,
             listener = object : SwitchboardListener {
                 override fun onNote(message: String) {
                     notes += message
+                }
+
+                override fun onStopped(ticketId: String, run: AgentRun) {
+                    stopped += run
                 }
 
                 override fun onDispatched(
@@ -124,6 +137,9 @@ class SwitchboardTest {
 
         fun phases(ticketId: String): List<DispatchPhase> =
             journal().entries.filter { it.ticketId == ticketId }.map { it.phase }
+
+        /** The journal's record of every agent run, launch and stop. */
+        fun runs(): List<AgentRunRecord> = journal().entries.mapNotNull { it.run }
 
         fun worktree(ticketId: String): Path = worktreeRoot.resolve(ticketId.lowercase())
 
@@ -498,7 +514,7 @@ class SwitchboardTest {
         assertFalse(h.root.toString() in escalation.reason, "an escalation is public and must not name a local path")
 
         val phases = h.phases("AMPR-1")
-        assertEquals(3, phases.count { it == DispatchPhase.AGENT_RUNNING })
+        assertEquals(6, phases.count { it == DispatchPhase.AGENT_RUNNING }, "two records per run")
         assertFalse(DispatchPhase.DONE in phases)
         assertEquals(DispatchPhase.ESCALATED, phases.last())
         assertEquals(listOf(0, 1, 2), h.journal().entries.mapNotNull { it.gate }.map { it.attempt })
@@ -525,6 +541,106 @@ class SwitchboardTest {
         val surfaced = assertIs<Write.Surface>(h.source.writes.last())
         assertTrue("after 1 repair attempt." in surfaced.summary, surfaced.summary)
         assertEquals(DispatchPhase.DONE, h.phases("AMPR-1").last())
+    }
+
+    /** An agent that reports a result per run, fixes the work on its second, and says something quotable. */
+    private val reportingAgent = """
+        echo started >> "${'$'}PROBE/runs"
+        if [ -f "${'$'}PROBE/first-done" ]; then
+          touch ok
+          echo '{"type":"result","num_turns":2,"duration_ms":20,"total_cost_usd":0.5,"result":"$REPAIR_MESSAGE",${modelUsage(
+        20,
+    )}}'
+        else
+          touch "${'$'}PROBE/first-done"
+          echo '{"type":"result","num_turns":7,"duration_ms":70,"total_cost_usd":1.25,"result":"$FIRST_MESSAGE",${modelUsage(
+        70,
+    )}}'
+        fi
+    """.trimIndent()
+
+    private fun modelUsage(tokens: Int) = """"modelUsage":{"m":{"inputTokens":$tokens,"outputTokens":$tokens}}"""
+
+    @Test
+    fun `every run leaves its model, effort and reported spend in the journal, on the event and in a file`() {
+        if (!posix) return
+        val h = Harness()
+        h.source.add(ticket("AMPR-1"))
+
+        val events = runBlocking {
+            InMemoryEventApi.open(agentId = "switchboard", scope = this).use { door ->
+                withTimeout(60.seconds) {
+                    h.switchboard(
+                        agent = reportingAgent,
+                        verification = verification(okGate),
+                        eventApi = door.api,
+                    ).run(watch = false)
+                }
+                door.repository.getEventsByType(SupervisorEvent.AgentRunStopped.EVENT_TYPE).getOrThrow()
+                    .map { assertIs<SupervisorEvent.AgentRunStopped>(it) }
+                    .sortedBy { it.attempt }
+            }
+        }
+
+        val first = TokenUsage(inputTokens = 70, outputTokens = 70, estimatedCost = 1.25)
+        val second = TokenUsage(inputTokens = 20, outputTokens = 20, estimatedCost = 0.5)
+        val messages = List(2) { h.logs.resolve(INSTANCE).resolve("ampr-1.attempt-$it.message.md") }
+        assertEquals(
+            listOf(
+                AgentRunRecord(0, "sonnet", "low"),
+                AgentRunRecord(0, "sonnet", "low", 7, first, 70, messages[0].toString()),
+                AgentRunRecord(1, "sonnet", "low"),
+                AgentRunRecord(1, "sonnet", "low", 2, second, 20, messages[1].toString()),
+            ),
+            h.runs(),
+        )
+        assertTrue(h.journal().entries.filter { it.run != null }.all { it.phase == DispatchPhase.AGENT_RUNNING })
+        assertEquals(listOf(FIRST_MESSAGE, REPAIR_MESSAGE), messages.map { Files.readString(it) })
+
+        assertEquals(listOf(0, 1), events.map { it.attempt })
+        assertEquals(listOf<TokenUsage?>(first, second), events.map { it.usage })
+        assertEquals(listOf<Int?>(7, 2), events.map { it.turns })
+        assertTrue(events.all { it.model == "sonnet" && it.effort == "low" })
+        assertTrue("sonnet/low (7 turns, 70 in / 70 out, \$1.2500)" in events[0].getSummary({ "" }, { "" }))
+        assertEquals(listOf<Int?>(7, 2), h.stopped.map { it.result?.turns })
+
+        // The agent's own words stay on the supervisor host, in the message file.
+        listOf(FIRST_MESSAGE, REPAIR_MESSAGE).forEach { message ->
+            assertFalse(message in Files.readString(h.journalFile), "the journal holds no prose")
+            assertTrue(h.source.writes.none { message in it.toString() }, "the work source is public")
+            assertTrue(events.none { message in it.toString() })
+        }
+    }
+
+    @Test
+    fun `a claimed success settles nothing and a run that reports nothing still journals its model`() {
+        if (!posix) return
+        val claimed = Harness()
+        claimed.source.add(ticket("AMPR-1"))
+        runOnce(claimed.switchboard(agent = "echo '{\"type\":\"result\",\"result\":\"$FIRST_MESSAGE\"}'; exit 3"))
+        val escalation = assertIs<Write.Escalate>(claimed.source.writes.last())
+        assertTrue("status 3" in escalation.reason, escalation.reason)
+        assertFalse(FIRST_MESSAGE in escalation.reason)
+
+        listOf("echo not json", "echo '{\"type\":\"result\",\"num_tu'").forEach { agent ->
+            val silent = Harness()
+            silent.source.add(ticket("AMPR-1"))
+            val report = runOnce(silent.switchboard(agent = agent))
+            assertEquals(List(2) { AgentRunRecord(0, "sonnet", "low") }, silent.runs())
+            assertEquals(mapOf("AMPR-1" to DispatchPhase.DONE), report.settled)
+        }
+    }
+
+    @Test
+    fun `a reader that throws is noted and the dispatch settles all the same`() {
+        if (!posix) return
+        val h = Harness()
+        h.source.add(ticket("AMPR-1"))
+
+        val report = runOnce(h.switchboard(agent = "true", resultReader = { _, _ -> error("unreadable") }))
+
+        assertTrue(h.notes.any { "could not read the run result" in it }, h.notes.toString())
+        assertEquals(mapOf("AMPR-1" to DispatchPhase.DONE), report.settled)
     }
 
     @Test
@@ -630,5 +746,7 @@ class SwitchboardTest {
 
     private companion object {
         const val INSTANCE = "switchboard-test"
+        const val FIRST_MESSAGE = "opened the request and all is well"
+        const val REPAIR_MESSAGE = "fixed the failing gate"
     }
 }
