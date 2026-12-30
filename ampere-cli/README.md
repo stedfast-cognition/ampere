@@ -66,6 +66,9 @@ ampere --goal "Implement FizzBuzz"
 # Work on GitHub issues
 ampere --issues
 
+# Run a goal through an arc, one seat per role, without the dashboard
+ampere run --goal "Add a health check"
+
 # Run headless tests (CI/validation)
 ampere test agent
 ```
@@ -159,6 +162,35 @@ agents call the model in the `ai:` section of `ampere.yaml`. Every role makes mo
 tick, so an arc run can cost several times what a plain `--goal` does. See [ARCS.md](../docs/ARCS.md).
 
 The TUI displays the agent's cognitive cycle progress in real-time.
+
+### Run Command
+
+Run one goal through an arc as a hosted run, without the dashboard. The arc's first role plans, and
+each step runs on the seat of the role the plan gives it, with the earlier results it needs:
+
+```bash
+ampere run --goal "Add a health check"                       # .ampere/arc.yaml in the workspace, else startup-saas
+ampere run --goal "Roll out v2" --arc devops-pipeline        # a built-in arc
+ampere run --goal "Add a health check" --arc ./my-arc.yaml   # a file, merged over the built-in arc it names
+```
+
+```
+Arc startup-saas: pm, code, qa (host: pm)
+  1. [code] Write the health check: succeeded
+  2. [qa] Review the health check: succeeded
+Run <run id>: Succeeded
+```
+
+| Exit | Meaning |
+|---|---|
+| `0` | The run succeeded |
+| `1` | A step failed, or the run ended any other way |
+| `2` | The arc is unknown or cannot be run; the message says why |
+| `130` | Interrupted |
+
+The seats can read and write files in the workspace, as far as their role allows, and have no other
+tool. To compare this with `--use-arc-phases`, or to write an arc file, see
+[ARCS.md](../docs/ARCS.md#usage).
 
 ### Thread Command
 

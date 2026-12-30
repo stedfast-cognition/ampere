@@ -100,31 +100,84 @@ Convergence and delivery. The system evaluates completion and delivers results.
 
 ## Usage
 
-### From the CLI
-An Arc runs only when both `--goal` and `--use-arc-phases` are given:
+An arc can run in two ways:
+
+| | `ampere run` | `--use-arc-phases` |
+|---|---|---|
+| Runs on | `RunHost`, as a [hosted run](concepts/hosted-run.md) | `AmpereRuntime`: Charge, Flow, Pulse |
+| Who works | The first role in `order` plans, and each step runs on the seat the plan names | Every role gets the same task on every tick |
+| `order` | Names the host; past that the plan decides | The turn order |
+| Role `instructions` | Read | Not read |
+| `minimumRung` | Refused | Applied |
+| Arc files | `.ampere/arc.yaml`, or `--arc <file>` | Not read; built-in arcs only |
+| Dashboard | No | Yes, unless headless |
+
+The phases described above are those of `--use-arc-phases`.
+
+### `ampere run`
 
 ```bash
-ampere --goal "Add a health check" --use-arc-phases                        # startup-saas, the default arc
+ampere run --goal "Add a health check"                          # .ampere/arc.yaml, else startup-saas
+ampere run --goal "Roll out v2" --arc devops-pipeline           # a built-in arc
+ampere run --goal "Add a health check" --arc ./my-arc.yaml      # a file
+```
+
+It prints each step's seat and outcome, and exits non-zero unless the run succeeded. The seats can
+read and write files in the workspace, as far as their role allows. No other tool is wired, so
+nothing is built, tested or committed. A role with no model of its own calls the one in the `ai:`
+section of `ampere.yaml`, or Claude Sonnet 5 when there is none, directly at its provider.
+
+### `--use-arc-phases`
+
+```bash
+ampere --goal "Add a health check" --use-arc-phases             # startup-saas, the default arc
 ampere --goal "Roll out v2" --use-arc-phases --arc devops-pipeline
 ampere --list-arcs
 ```
 
-A bare `ampere` opens an idle dashboard and runs no Arc. Without `--use-arc-phases`, `--goal` runs
-a single code agent and `--arc` has no effect.
-
-The agents call the model in the `ai:` section of `ampere.yaml`, or Claude Sonnet 5 when there is
-none, directly at its provider ([AMPR-551](https://linear.app/miley/issue/AMPR-551)). Every role
-makes model calls on every tick, so a run can cost several times what a plain `--goal` does.
+Both flags are needed: without `--use-arc-phases`, `--goal` runs a single code agent and `--arc` has
+no effect. The agents call the same model `ampere run` would
+([AMPR-551](https://linear.app/miley/issue/AMPR-551)). Every role makes model calls on every tick,
+so a run can cost several times what a plain `--goal` does.
 
 ### From Kotlin
-`AmpereRuntime.create` takes the model as `aiConfiguration` and the transport as
+
+`ArcRoster.kt` compiles an `ArcConfig` to what a `RunHost` takes
+([AMPR-559](https://linear.app/miley/issue/AMPR-559)):
+
+```kotlin
+val host = rosterRunHost(createEventApi, agentScope, prompts = arc.rolePrompts())
+val run = host.open(
+    roster = arc.toRoster(),
+    seats = arc.seats(projectDirPath, aiConfiguration, upstreamLlmClient),
+    goal = goal,
+    tools = tools,
+    workspace = workspace,
+)
+```
+
+Compiling refuses what a hosted run could not honour: an `order` entry that names no role, two
+agents with one role, a type other than `sequential`, any `minimumRung`, and a model name no bundled
+model has.
+
+For the phases, `AmpereRuntime.create` takes the model as `aiConfiguration` and the transport as
 `upstreamLlmClient`. The transport has no default: without one no agent can call a model, every
 plan is blank, and Flow runs to `maxFlowTicks`.
 
 ### Custom arcs
-Nothing reads an Arc file: a `.ampere/arc.yaml` has no effect. To change a built-in arc, build an
-`ArcConfig` in Kotlin and pass it to the runtime. `ArcConfigLoader.load` merges one that names only
-what differs over the built-in arc of the same name.
+
+`ampere run` reads an arc from YAML (see [Configuration Reference](#configuration-reference)). A file
+that names a built-in arc is merged over it by `ArcConfigLoader`, so it needs only what differs:
+
+```yaml
+name: startup-saas
+agents:
+  - role: qa
+    instructions: Check every public function for a test, and name the ones without.
+```
+
+`instructions` are what the role is told first. They are how two roles with the same abilities, as
+`code` and `qa` have, come to do different work.
 
 ### A model per role
 A role can name the model it runs on and the effort its calls ask for
@@ -139,8 +192,10 @@ ArcAgentConfig(
 )
 ```
 
-- `model` is a bundled model's wire name, reached directly at its maker. Charge fails, naming the
-  role, when no bundled model has that name.
+- `model` is a bundled model's wire name, reached directly at its maker. The run does not start, and
+  the error names the role, when no bundled model has that name.
+- Under `ampere run` the role runs on that model and nothing routes it elsewhere. A `minimumRung` is
+  refused there, so leave it out. The next two points are about `--use-arc-phases`.
 - A role that names a model runs on it, and its floor (its own or the arc's, whichever is stricter)
   becomes a check: Charge fails if the model is rated below it or not rated at all. Without a named
   model, a floor still routes the role to the cheapest model that clears it.
@@ -176,11 +231,12 @@ description: What this arc does
 agents:
   - role: agent-role-name
     sparks: []  # Optional extra sparks
+    instructions: What this role is told  # Optional; read by `ampere run` only
     execution:  # Optional: this role's own model and effort
       model: claude-opus-5-6
       effort: high
 
 orchestration:
   type: sequential
-  order: [agent1, agent2, agent3]
+  order: [agent-role-name]  # Every entry names a role above
 ```
