@@ -12,6 +12,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
@@ -27,11 +28,18 @@ import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.events.InMemoryEventDoor
 import link.socket.ampere.agents.events.StoredEvent
 import link.socket.ampere.agents.events.utils.generateUUID
+import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
 import link.socket.ampere.domain.ai.model.AIModel_Claude
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.llm.ServedBy
+import link.socket.ampere.llm.UpstreamCompletion
 import link.socket.ampere.llm.UpstreamLlmClient
+import link.socket.ampere.llm.decide.DecisionRequest
+import link.socket.ampere.llm.decide.DecisionResponse
+import link.socket.ampere.llm.decide.DeterministicDecisionClient
+import link.socket.ampere.llm.decide.UpstreamDecisionClient
 import link.socket.ampere.roster.PromptRef
 import link.socket.ampere.roster.RoleConfig
 import link.socket.ampere.roster.RoleId
@@ -134,6 +142,91 @@ class HostedRunQuotaTest {
     }
 
     @Test
+    fun `a run-wide USD quota stops the walk`() = runBlocking<Unit> {
+        val transport = MeteredUpstreamLlmClient()
+
+        val run = openRun(transport, RunPolicy(quotas = RunQuotas(usd = STEP_USD)))
+        val result = run.execute()
+        run.close()
+
+        assertEquals(1, transport.stepCalls)
+        assertEquals(RunStatus.Partial, result.status)
+        val tripped = assertIs<StepOutcome.Failure>(result.stepOutcomes[1])
+        assertEquals("Quota.Cost", tripped.tripped?.rule, tripped.error)
+        assertTrue(tripped.error.contains("spent $STEP_USD USD"), tripped.error)
+        assertIs<StepOutcome.Skipped>(result.stepOutcomes[2])
+        assertEquals(STEP_USD, result.usage?.total?.estimatedUsd, "the quota and the result agree")
+    }
+
+    @Test
+    fun `a capped seat's second step fails and the other seat's step still runs`() = runBlocking<Unit> {
+        val cases = mapOf(
+            "Quota.Cost:scout" to SeatQuota(role = SCOUT_ROLE, usd = STEP_USD),
+            "Quota.Tokens:scout" to SeatQuota(role = SCOUT_ROLE, tokens = STEP_TOKENS),
+        )
+        cases.forEach { (ruleName, quota) ->
+            val host = MeteredUpstreamLlmClient(stepSeats = listOf(SCOUT_ROLE, SCOUT_ROLE, HOST_ROLE))
+            val scout = MeteredUpstreamLlmClient()
+
+            val run = openRun(host, RunPolicy(quotas = RunQuotas(seats = listOf(quota))), scout = scout)
+            val result = run.execute()
+            run.close()
+
+            assertEquals(1, scout.stepCalls, "$ruleName: the scout's second model call was never made")
+            assertEquals(1, host.stepCalls, "$ruleName: the host's own step ran")
+            assertEquals(RunStatus.Partial, result.status)
+            assertIs<StepOutcome.Success>(result.stepOutcomes[0])
+            val tripped = assertIs<StepOutcome.Failure>(result.stepOutcomes[1])
+            assertEquals(ruleName, tripped.tripped?.rule, tripped.error)
+            assertIs<StepOutcome.Success>(result.stepOutcomes[2])
+        }
+    }
+
+    @Test
+    fun `a seat quota does not count what another seat spent`() = runBlocking<Unit> {
+        val host = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE, HOST_ROLE, SCOUT_ROLE))
+        val scout = MeteredUpstreamLlmClient()
+        val quotas = RunQuotas(seats = listOf(SeatQuota(role = SCOUT_ROLE, usd = STEP_USD)))
+
+        val run = openRun(host, RunPolicy(quotas = quotas), scout = scout)
+        val result = run.execute()
+        run.close()
+
+        assertEquals(RunStatus.Succeeded, result.status, "${result.stepOutcomes}")
+        assertEquals(1, scout.stepCalls)
+    }
+
+    @Test
+    fun `a decision call's tokens count against the run's quota`() = runBlocking<Unit> {
+        // Cycle 1's one step spends STEP_TOKENS and the goal question asked after it one more
+        // token, so cycle 2's step is refused only if the question counted.
+        val transport = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE))
+        val policy = RunPolicy(
+            cycles = 2,
+            goalCheck = GoalCheck.Record,
+            quotas = RunQuotas(tokens = STEP_TOKENS + 1),
+        )
+
+        val run = openRun(transport, policy, judge = OneTokenJudge)
+        val result = run.execute()
+        run.close()
+
+        assertEquals(1, transport.stepCalls)
+        val tripped = assertIs<StepOutcome.Failure>(result.stepOutcomes.last())
+        assertEquals("Quota.Tokens", tripped.tripped?.rule, tripped.error)
+    }
+
+    @Test
+    fun `a seat quota for a role the roster does not have is refused at open`() = runBlocking<Unit> {
+        val transport = MeteredUpstreamLlmClient()
+        val quotas = RunQuotas(seats = listOf(SeatQuota(role = RoleId("nobody"), usd = STEP_USD)))
+
+        val refused = assertFailsWith<IllegalArgumentException> { openRun(transport, RunPolicy(quotas = quotas)) }
+
+        assertTrue(refused.message.orEmpty().contains("nobody"), "got '${refused.message}'")
+    }
+
+    @Test
     fun `a run with no quotas runs every step`() = runBlocking<Unit> {
         val transport = MeteredUpstreamLlmClient(onStep = { clock.advance(10.minutes) })
 
@@ -151,17 +244,33 @@ class HostedRunQuotaTest {
     // ========================================================================
 
     /**
-     * The host seat's transport. PERCEIVE and PLAN report no usage; each reasoning step
-     * reports [STEP_TOKENS] and runs [onStep], so a step is what moves the spend and the
-     * clock.
+     * A seat's transport. PERCEIVE and PLAN report no usage; each reasoning step reports
+     * [STEP_TOKENS] and [STEP_USD] and runs [onStep], so a step is what moves the spend and
+     * the clock. The host's plan is one step per entry of [stepSeats], on that seat.
      */
     private class MeteredUpstreamLlmClient(
+        private val stepSeats: List<RoleId> = listOf(HOST_ROLE, HOST_ROLE, HOST_ROLE),
         private val onStep: () -> Unit = {},
     ) : UpstreamLlmClient {
 
         private val stepPrompts = CopyOnWriteArrayList<String>()
 
         val stepCalls: Int get() = stepPrompts.size
+
+        override suspend fun callDetailed(
+            request: ChatCompletionRequest,
+            configuration: AIConfiguration,
+        ): UpstreamCompletion {
+            val completion = call(request, configuration)
+            return UpstreamCompletion(
+                completion = completion,
+                served = ServedBy(
+                    providerId = "anthropic",
+                    modelId = configuration.model.name,
+                    estimatedCostUsd = STEP_USD.takeIf { completion.usage != null },
+                ),
+            )
+        }
 
         override suspend fun call(
             request: ChatCompletionRequest,
@@ -172,7 +281,11 @@ class HostedRunQuotaTest {
             val answer = when {
                 prompt.contains("perception module") -> PERCEPTION_JSON
                 isStep -> "step conclusion ${stepPrompts.size + 1}"
-                else -> planJson(*STEPS.map { planStep(it, toolToUse = null, seat = HOST_ROLE.value) }.toTypedArray())
+                else -> planJson(
+                    *stepSeats.mapIndexed { index, seat ->
+                        planStep(STEPS[index], toolToUse = null, seat = seat.value)
+                    }.toTypedArray(),
+                )
             }
             if (isStep) {
                 stepPrompts += prompt
@@ -198,21 +311,55 @@ class HostedRunQuotaTest {
         }
     }
 
-    private suspend fun openRun(transport: UpstreamLlmClient, policy: RunPolicy): HostedRun =
+    /** A decision endpoint that answers every question and reports one token for the call. */
+    private object OneTokenJudge : UpstreamDecisionClient {
+        private val answers = DeterministicDecisionClient(name = "test-judge") { _, question ->
+            question.answerKeys.first()
+        }
+
+        override suspend fun decide(request: DecisionRequest, configuration: AIConfiguration): DecisionResponse =
+            answers.decide(request, configuration).copy(usage = TokenUsage(inputTokens = 1, outputTokens = 0))
+    }
+
+    /** One run, with a second seat on [scout]'s transport when there is one. */
+    private suspend fun openRun(
+        transport: UpstreamLlmClient,
+        policy: RunPolicy,
+        scout: UpstreamLlmClient? = null,
+        judge: UpstreamDecisionClient? = null,
+    ): HostedRun =
         rosterRunHost(createEventApi = door::doorFor, agentScope = scope).open(
             roster = RosterConfig(
                 host = HOST_ROLE,
-                roles = listOf(RoleConfig(id = HOST_ROLE, title = "Host", instructions = PROMPT)),
-            ),
-            seats = mapOf(
-                HOST_ROLE to HostedAgent(
-                    id = HOST_ID,
-                    role = HOST_ROLE,
-                    charter = "You are the host of this run.",
-                    aiConfiguration = AI_CONFIGURATION,
-                    upstreamLlmClient = transport,
+                roles = listOf(
+                    RoleConfig(id = HOST_ROLE, title = "Host", instructions = PROMPT),
+                    RoleConfig(id = SCOUT_ROLE, title = "Scout", instructions = PROMPT),
                 ),
             ),
+            seats = buildMap {
+                put(
+                    HOST_ROLE,
+                    HostedAgent(
+                        id = HOST_ID,
+                        role = HOST_ROLE,
+                        charter = "You are the host of this run.",
+                        aiConfiguration = AI_CONFIGURATION,
+                        upstreamLlmClient = transport,
+                        upstreamDecisionClient = judge,
+                    ),
+                )
+                scout?.let {
+                    put(
+                        SCOUT_ROLE,
+                        HostedAgent(
+                            id = SCOUT_ID,
+                            role = SCOUT_ROLE,
+                            aiConfiguration = AI_CONFIGURATION,
+                            upstreamLlmClient = it,
+                        ),
+                    )
+                }
+            },
             goal = goal(GOAL_TEXT),
             tools = emptySet(),
             policy = policy,
@@ -225,11 +372,13 @@ class HostedRunQuotaTest {
     private companion object {
         const val SDK_ID = "hosted-run-quota-test-sdk"
         const val HOST_ID = "seat-host"
+        const val SCOUT_ID = "seat-scout"
         const val GOAL_TEXT = "Summarise the retry policy"
 
         const val STEP_INPUT_TOKENS = 400
         const val STEP_OUTPUT_TOKENS = 100
         const val STEP_TOKENS: Long = 500L
+        const val STEP_USD = 0.25
 
         /** How `SparkBasedAgent` opens the prompt for a step that nominates no tool. */
         const val REASONING_STEP_MARKER = "You are carrying out one step of a plan"
@@ -238,6 +387,7 @@ class HostedRunQuotaTest {
 
         val START: Instant = Instant.parse("2026-10-11T12:00:00Z")
         val HOST_ROLE = RoleId("planner")
+        val SCOUT_ROLE = RoleId("scout")
         val PROMPT = PromptRef(id = "test-prompt", version = 1)
         val AI_CONFIGURATION = AIConfiguration_Default(
             provider = AIProvider_Anthropic,

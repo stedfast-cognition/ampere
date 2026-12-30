@@ -9,7 +9,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/execution/ToolExecutionEngine.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/propel/Breaker.kt
 related: [SparkSystem, AgentSurface, EventSerialBus, LinkLayer, PropelLoop]
-last_verified: 2026-11-22
+last_verified: 2026-12-29
 ---
 
 # Plug Permissions

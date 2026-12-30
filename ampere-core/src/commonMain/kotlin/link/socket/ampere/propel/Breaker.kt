@@ -12,7 +12,6 @@ import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.event.PermissionDeniedReason
 import link.socket.ampere.agents.domain.event.PlanEvent
-import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
 import link.socket.ampere.agents.events.DecodedRows
 import link.socket.ampere.agents.events.StoredEvent
 import link.socket.ampere.agents.events.api.AgentEventApi
@@ -30,6 +29,8 @@ import link.socket.ampere.plug.permission.PlugPermission
 import link.socket.ampere.plug.permission.PlugPermissionGate
 import link.socket.ampere.plug.permission.PlugToolCall
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.trace.CallUsage
+import link.socket.ampere.trace.RunUsage
 
 /**
  * Admits a plan step before its tool runs (F13, F15, F16).
@@ -59,9 +60,9 @@ import link.socket.ampere.plug.permission.UserGrants
  * The rule set (F14, AMPR-445):
  *
  * - `Rule.AccessPolicy` — `PlugPermissionGate`, unchanged (F15). See [rulesFor].
- * - `Rule.Quota` — a run's token, wall-clock and step spend, read from the events persisted
- *   under [runId] and never from a counter. A quota is breached once the spend *reaches* its
- *   limit. See [RunQuotas].
+ * - `Rule.Quota` — a run's token, USD, wall-clock and step spend, read from the events
+ *   persisted under [runId] and never from a counter. A quota is breached once the spend
+ *   *reaches* its limit. See [RunQuotas].
  * - `Rule.Transition` — a status change, checked by [admitTransition]. A plan step proposes
  *   no status change, so one handed to [admit] cannot be evaluated.
  * - `Rule.Window` — a recurring time-of-day window, read on [clock] in the rule's own zone
@@ -204,7 +205,7 @@ class Breaker(
             ),
             rule = rule,
         )
-        is Rule.Quota -> evaluateQuota(rule, record.events())
+        is Rule.Quota -> evaluateQuota(rule, record)
         is Rule.Transition -> throw UnsupportedOperationException(
             "a plan step proposes no status change for a Transition to check; " +
                 "a status change is admitted with Breaker.admitTransition",
@@ -220,32 +221,45 @@ class Breaker(
     }
 
     /**
-     * A run's spend against [rule], read from [events] — the run's persisted record — and
+     * A run's spend against [rule], read from [record] — the run's persisted events — and
      * breached once the spend reaches the limit.
      *
-     * - Tokens: `inputTokens + outputTokens` over every `ProviderCallCompletedEvent`; a count
-     *   the transport did not report adds nothing.
+     * - Tokens and Cost: `inputTokens + outputTokens`, and the estimated USD, as
+     *   [RunUsage.of] adds them up (AMPR-544) — the fold behind `RunResult.usage`, so a quota
+     *   and the run's own account of its cost cannot disagree. Every model call and every
+     *   decision call is in it once. A count or a cost missing from a call's record adds
+     *   nothing. A rule that names a seat counts that seat's calls alone.
      * - Time: from the first event's `recorded_at` to [clock]. A run with nothing on the
      *   record yet has spent no time.
      * - Count: every `PlanStepCompleted`, when the label is [RunQuotas.STEPS]. No other
      *   label has anything on the record to count.
      */
-    private fun evaluateQuota(rule: Rule.Quota, events: List<StoredEvent>): Breach? = when (rule) {
+    private suspend fun evaluateQuota(rule: Rule.Quota, record: RunRecordRead): Breach? = when (rule) {
         is Rule.Quota.Tokens -> {
-            val spent = events
-                .mapNotNull { stored -> (stored.event as? ProviderCallCompletedEvent)?.usage }
-                .sumOf { usage -> (usage.inputTokens ?: 0).toLong() + (usage.outputTokens ?: 0).toLong() }
+            val usage = record.usage().spentBy(rule.seat)
+            val spent = usage.inputTokens + usage.outputTokens
             if (spent >= rule.limit) {
                 Breach(
-                    "token quota reached: run '${requireRunId()}' has spent $spent tokens " +
+                    "token quota reached: ${spender(rule.seat)} has spent $spent tokens " +
                         "against a limit of ${rule.limit}",
                 )
             } else {
                 null
             }
         }
+        is Rule.Quota.Cost -> {
+            val spent = record.usage().spentBy(rule.seat).estimatedUsd ?: 0.0
+            if (spent >= rule.limitUsd) {
+                Breach(
+                    "cost quota reached: ${spender(rule.seat)} has spent $spent USD " +
+                        "against a limit of ${rule.limitUsd}",
+                )
+            } else {
+                null
+            }
+        }
         is Rule.Quota.Time -> {
-            val elapsed = events.minByOrNull { it.sequence }
+            val elapsed = record.events().minByOrNull { it.sequence }
                 ?.let { first -> clock.now() - first.recordedAt }
                 ?: Duration.ZERO
             if (elapsed >= rule.limit) {
@@ -261,7 +275,7 @@ class Breaker(
             require(rule.of == RunQuotas.STEPS) {
                 "a count quota can only count '${RunQuotas.STEPS}'; nothing on a run's record counts '${rule.of}'"
             }
-            val executed = events.count { it.event is PlanEvent.PlanStepCompleted }
+            val executed = record.events().count { it.event is PlanEvent.PlanStepCompleted }
             if (executed >= rule.limit) {
                 Breach(
                     "step quota reached: run '${requireRunId()}' has executed $executed steps " +
@@ -272,6 +286,19 @@ class Breaker(
             }
         }
     }
+
+    /** What the calls of [seat] cost, or of the whole run when it is null. */
+    private fun RunUsage.spentBy(seat: String?): CallUsage =
+        if (seat == null) {
+            total
+        } else {
+            // One row per agent, and a resumed run may have refilled the seat with another.
+            byAgent.filter { it.seat == seat }.fold(CallUsage()) { sum, row -> sum + row.usage }
+        }
+
+    /** Who a breached quota says did the spending. */
+    private fun spender(seat: String?): String =
+        if (seat == null) "run '${requireRunId()}'" else "seat '$seat' of run '${requireRunId()}'"
 
     private fun requireRunId(): RunId =
         runId ?: error("a quota is read from a run's record, and this Breaker admits steps for no run")
@@ -330,6 +357,10 @@ class Breaker(
      */
     private inner class RunRecordRead {
         private var read: List<StoredEvent>? = null
+        private var folded: RunUsage? = null
+
+        /** [events] added up, once however many quotas ask. */
+        suspend fun usage(): RunUsage = folded ?: RunUsage.of(events()).also { folded = it }
 
         suspend fun events(): List<StoredEvent> {
             read?.let { return it }
@@ -441,8 +472,9 @@ class Breaker(
          *
          * - `AccessPolicy:<plug id>`, the plug whose manifest [tool] carries. A policy over
          *   a tool with no manifest cannot breach, and is `AccessPolicy` alone.
-         * - `Quota.Tokens`, `Quota.Time`, and `Quota.Count:<what is counted>` —
-         *   `Quota.Count:steps` for a run's [RunQuotas.steps].
+         * - `Quota.Tokens`, `Quota.Cost`, `Quota.Time`, and `Quota.Count:<what is counted>` —
+         *   `Quota.Count:steps` for a run's [RunQuotas.steps]. A token or cost quota on one
+         *   seat's spend is `Quota.Tokens:<seat>` or `Quota.Cost:<seat>` (AMPR-544).
          * - `Transition`, `Requirements`, `Dependency`, `Deadline`, `Cadence`, `Window`.
          *
          * Each name is written out here rather than read off the class, so renaming a case
@@ -452,7 +484,8 @@ class Breaker(
          */
         fun ruleName(rule: Rule, tool: Tool<*>?): String = when (rule) {
             is Rule.AccessPolicy -> tool?.plugManifest?.let { "AccessPolicy:${it.id.value}" } ?: "AccessPolicy"
-            is Rule.Quota.Tokens -> "Quota.Tokens"
+            is Rule.Quota.Tokens -> "Quota.Tokens".forSeat(rule.seat)
+            is Rule.Quota.Cost -> "Quota.Cost".forSeat(rule.seat)
             is Rule.Quota.Time -> "Quota.Time"
             is Rule.Quota.Count -> "Quota.Count:${rule.of}"
             is Rule.Transition -> "Transition"
@@ -469,7 +502,7 @@ class Breaker(
          *
          * - `AccessPolicy` — yes, against the step's tool; a step that nominates no tool, or
          *   whose tool carries no plug manifest, still cannot be checked against one.
-         * - `Quota.Tokens`, `Quota.Time` — yes. `Quota.Count` — only when it counts
+         * - `Quota.Tokens`, `Quota.Cost`, `Quota.Time` — yes. `Quota.Count` — only when it counts
          *   [RunQuotas.STEPS], the one label a run's record has anything to count for.
          * - `Transition` — no: a plan step proposes no status change ([admitTransition]).
          * - `Requirements` — no: a post-condition, checked by verification.
@@ -483,6 +516,7 @@ class Breaker(
         fun canEvaluate(rule: Rule): Boolean = when (rule) {
             is Rule.AccessPolicy -> true
             is Rule.Quota.Tokens -> true
+            is Rule.Quota.Cost -> true
             is Rule.Quota.Time -> true
             is Rule.Quota.Count -> rule.of == RunQuotas.STEPS
             is Rule.Transition -> false
@@ -516,6 +550,8 @@ class Breaker(
             val instead = if (allowed.isEmpty()) "nothing" else allowed.joinToString()
             return Admission.Trip("transition not allowed: '$from' may not move to '$to'; it may move to $instead")
         }
+
+        private fun String.forSeat(seat: String?): String = if (seat == null) this else "$this:$seat"
 
         /** `22:14`, or `22:14:30` when there are seconds: what a clock face would show. */
         private fun LocalTime.clockText(): String {

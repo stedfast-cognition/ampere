@@ -52,6 +52,7 @@ class BreakerCanEvaluateTest {
         val SAMPLES: Map<Rule, Boolean> = mapOf(
             Rule.AccessPolicy(required = setOf("NetworkDomain(example.com)")) to true,
             Rule.Quota.Tokens(limit = 500) to true,
+            Rule.Quota.Cost(limitUsd = 1.5) to true,
             Rule.Quota.Time(limit = 10.minutes) to true,
             Rule.Quota.Count(limit = 3, of = RunQuotas.STEPS) to true,
             Rule.Transition(allowed = mapOf("open" to setOf("done"))) to false,

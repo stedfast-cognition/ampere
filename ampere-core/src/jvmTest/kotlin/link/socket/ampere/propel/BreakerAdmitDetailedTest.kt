@@ -103,6 +103,15 @@ class BreakerAdmitDetailedTest {
         assertEquals("AccessPolicy", Breaker.ruleName(NOTIFY_RULE, PLAIN_TOOL))
         assertEquals("AccessPolicy", Breaker.ruleName(NOTIFY_RULE, tool = null))
         assertEquals("Quota.Tokens", Breaker.ruleName(Rule.Quota.Tokens(limit = 500), tool = null))
+        assertEquals("Quota.Cost", Breaker.ruleName(Rule.Quota.Cost(limitUsd = 1.5), tool = null))
+        assertEquals(
+            "Quota.Tokens:scout",
+            Breaker.ruleName(Rule.Quota.Tokens(limit = 500, seat = "scout"), tool = null),
+        )
+        assertEquals(
+            "Quota.Cost:scout",
+            Breaker.ruleName(Rule.Quota.Cost(limitUsd = 1.5, seat = "scout"), tool = null),
+        )
         assertEquals("Quota.Time", Breaker.ruleName(Rule.Quota.Time(limit = 10.minutes), tool = null))
         assertEquals(
             "Quota.Count:steps",

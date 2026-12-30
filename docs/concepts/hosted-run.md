@@ -302,15 +302,16 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     up before its first PLAN. An `External` step that is the last thing a run does, in a
     run that recalled nothing, leaves it down — no model was shown what it read.
 19. **A quota is a Hard rule, read from the record** (AMPR-445, F14). `RunPolicy.quotas`
-    (`RunQuotas`: `tokens`, `wallClock`, `steps`, each optional, none by default) becomes
+    (`RunQuotas`: `tokens`, `wallClock`, `steps`, `usd`, each optional, none by default) becomes
     one Hard `Rule.Quota` per quota set, which `dispatch` hands `dispatchPlanStep` as the
     run's rules; the seat's Breaker admits every step against them — a reasoning step
     before its model call as well as a tool step before its tool. The spend is read from
     the events persisted under the run id, through the seat's door, at each admission:
-    tokens are `inputTokens + outputTokens` over the run's `ProviderCallCompletedEvent`s
-    (a count the transport did not report adds nothing), time runs from the run's first
-    `recorded_at` to the door's clock, and steps are the run's `PlanStepCompleted`s. A
-    quota trips once the spend **reaches** its limit, and the tripped step fails with the
+    tokens are `inputTokens + outputTokens` and USD is the estimated cost, both added up by
+    `RunUsage.of`, the fold behind `RunResult.usage` (AMPR-544), so every model call and every
+    decision call counts once and a count or cost missing from a call's record adds nothing;
+    time runs from the run's first `recorded_at` to the door's clock, and steps are the run's
+    `PlanStepCompleted`s. A quota trips once the spend **reaches** its limit, and the tripped step fails with the
     quota, the limit and the spend as its reason. Unlike an ordinary failure (invariant
     17), a failure once a quota is reached stays **critical**: `dispatch` asks the quotas
     again at the run's level, and when one is reached `PlanExecutor` skips the rest of the
@@ -322,9 +323,19 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     or without, every step's admission is on the record as a `PlanEvent.StepAdmitted` from
     the seat that runs it (AMPR-472), and a step a quota tripped carries the quota on its
     outcome as `StepOutcome.Failure.tripped` (`Quota.Count:steps`, `Quota.Tokens`,
-    `Quota.Time`). The run's own second question once a step has failed — `quotaReached`,
-    which keeps the failure critical — is not an admission and records nothing, and asks
-    `RunPolicy.quotas` only, never `RunPolicy.rules` (invariant 30).
+    `Quota.Time`, `Quota.Cost`). The run's own second question once a step has failed —
+    `quotaReached`, which keeps the failure critical — is not an admission and records
+    nothing, and asks the run-wide quotas only, never `RunPolicy.rules` (invariant 30) or a seat's quota.
+    **A seat's quota binds that seat alone** (AMPR-544). `RunQuotas.seats` holds at most one
+    `SeatQuota(role, tokens, usd)` per role. Its rules carry the seat as a label, are put only
+    on the steps that seat runs — after the run-wide quotas, before the consumer's rules — and
+    count only the calls `RunUsage` books to that seat, in any phase: on the host seat PERCEIVE
+    and PLAN count, though only its steps are stopped. A trip is an ordinary step failure
+    (invariant 17) named `Quota.Tokens:<seat>` or `Quota.Cost:<seat>`, and the other seats go
+    on. `open` and `resume` refuse one for a role the roster does not have.
+    **A reached quota stops steps, not the loop**: the cycle's goal question and LEARN, and one
+    PLAN call for each cycle left under `cycles`, still run, so a run can pass its token or USD
+    quota by what they spend.
 20. **A held run's record is kept beside its events, and bookkeeping never decodes it**
     (AMPR-430, row H30). `HeldRunStore` keeps one `HeldRun` per run id — what the run
     *was going to do*, which no event carries — in the `HeldRunStore` table (`14.sqm`).
@@ -497,12 +508,12 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     the Breaker cannot evaluate is refused at `open`** (AMPR-512). `RunPolicy.rules` is a
     list of `RunRule(rule, hardness, origin)` the consumer keeps in its own store and hands
     the run — there is no `Constraint` store (AMPR-328), and nothing here persists one. The
-    run's rules are `quotas.asRules()` followed by `rules`, in the order given, and that one
-    list is what `dispatchPlanStep` hands the seat's Breaker; the fold is the Breaker's (F13).
+    run's rules are `quotas.asRules()`, the seat's own quotas (invariant 19), then `rules` in
+    the order given, and that one list is what `dispatchPlanStep` hands the seat's Breaker; the fold is the Breaker's (F13).
     Every admission is on the record as `PlanEvent.StepAdmitted`, naming a breached consumer
     rule by `Breaker.ruleName` exactly as a quota is named. A Hard trip on a consumer rule is
     an ordinary step failure (invariant 17) even when the rule is itself a `Rule.Quota`,
-    because `quotaReached` asks the policy's quotas only: so a consumer quota that is reached
+    because `quotaReached` asks the policy's run-wide quotas only: so a consumer quota that is reached
     trips each later step in turn, each with its own `StepAdmitted`, where a run quota skips
     them. A Soft breach is a `Resist` and the step runs. `RunHost.open` and `resume` refuse,
     with an `IllegalArgumentException` naming the rule's kind and its origin, any rule for
@@ -546,8 +557,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     record that cannot be read, or holds a row this build cannot decode, is an unknown spend, as
     it is for a quota (invariant 19): `usage()` is a failure, `RunResult.usage` is null, the
     failure is logged, and the run's status is what it was. Every run therefore reads its record
-    once as it settles. The two disagree with a token quota in one place: `RunUsage` counts
-    decision-endpoint tokens and `Rule.Quota.Tokens` does not. `usage()` has no default body, so
+    once as it settles. A token or USD quota is read through the same fold (AMPR-544), so it
+    and `RunResult.usage` cannot disagree about what a call cost. `usage()` has no default body, so
     a consumer's own `HostedRun` fake has to implement it.
 
 ## How it composes
@@ -587,7 +598,12 @@ val run = ampere.runs!!.open(
         cycles = 2,
         planGate = myReviewSheet,
         recall = RecallPolicy(sources = listOf(myDocumentCorpus)),
-        quotas = RunQuotas(tokens = 200_000, wallClock = 15.minutes),
+        quotas = RunQuotas(
+            tokens = 200_000,
+            wallClock = 15.minutes,
+            usd = 1.50,
+            seats = listOf(SeatQuota(RoleId("scout"), usd = 0.25)),   // stops the scout's steps only
+        ),
     ),
     workspace = ExecutionWorkspace(baseDirectory = "/abs/checkout"),   // or none, for a run that touches no files
 )
@@ -712,7 +728,8 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `PhaseCell<T>` | `internal data class PhaseCell<T>(value, inputDigest, cycle)` (`propel/PhaseCell.kt`, AMPR-483 row N11): what PERCEIVE (`Idea`) and RECALL (`RecalledContext`) last produced, the SHA-256 of the input they ran over, and the cycle. In memory only; `PhaseCell.digest(parts…)` is `stateDigest` over the NUL-joined parts |
 | `RunDrift` | What the receptor is asked about (AMPR-481, row N6): run id, goal, cycle, the host's last PERCEIVE idea, the `FieldDelta` between the two snapshots, this cycle's outcomes, and the names the delta's references resolve to. `RunDrift.asDecisionState(clip)` renders the fixed-key-order JSON (`goal`, `cycle`, `perceived`, `changes`, `cycle_results`); no id, no timestamp, no `PROTECTED` row. Since AMPR-486 it also carries `rootGoal`, the run's goal on the branch (null without one), and a changed goal renders `goal, from, to, relation` — `own`, `dependency` (its `parent` is the run's goal) or `other`, a closed set — while a commitment on a goal renders that goal's description as `about` after `due`, the key absent for a commitment on none |
 | `ObservePolicy` / `FieldScope` | Whether the run observes the Field and how much of it the host seat's PERCEIVE is shown (AMPR-480): `field: FieldScope` (`Off` / `Goal` / `Full`, default `Off`), `beliefLimit`, `commitmentLimit`, `actionLimit`, `clip`. Store reads, no model call; `Off` is byte-identical to a run that never observed; a `PROTECTED` row is counted and never rendered |
-| `RunQuotas` | `tokens: Long?`, `wallClock: Duration?`, `steps: Int?` — the run's Hard ceilings, each checked by the Breaker before every step; `RunQuotas.None` (the default) sets none |
+| `RunQuotas` | `tokens: Long?`, `wallClock: Duration?`, `steps: Int?`, `usd: Double?` — the run's Hard ceilings, each checked by the Breaker before every step; `seats: List<SeatQuota>` — ceilings on single seats (invariant 19); `RunQuotas.None` (the default) sets none |
+| `SeatQuota` | `role: RoleId`, `tokens: Long?`, `usd: Double?` — what one seat's calls may spend, checked before that seat's steps only (AMPR-544). A list entry, not a map keyed by role, because Swift cannot build one |
 | `GoalCheck` | `Off` / `Record`: whether the run asks itself, after each executed cycle, whether the goal is met. `Record` is one decision call per executed cycle on the host seat's transport |
 | `RunQuestions` | The run's own questions — `goalMet` (`GOAL_MET_ID`), and the receptor's `perceptionDrift` (`PERCEPTION_DRIFT_ID`) and `lessonWorthKeeping` (`LESSON_WORTH_KEEPING_ID`) — and `RunObservation.asDecisionState(clip)`, the fixed-key-order JSON the goal question is given |
 | `RecallPolicy` | `sources`, `perSourceLimit`, `memoryLimit`, `titleClip`, `textClip`, `query` (null = the goal's description; empty = search nothing), `taskType` (null = the goal's bucket), `seats: SeatRecall` (`Shared` = every seat is told the host's recall, the default; `Own` = each seat recalls for itself, AMPR-533) |
@@ -1186,9 +1203,10 @@ that reads an answer.
 
 Quotas (AMPR-445) deliberately come without: a Soft quota or any `Resist` from one
 (every quota is Hard), a quota on the Arc path (it has no per-run policy object; give it
-one when an Arc consumer needs a cap), a cost ceiling in currency (only tokens), counts
-of anything but steps (`Rule.Quota.Count` over another label is a rule the Breaker cannot
-evaluate), and decision calls in the token total (they leave no `ProviderCallCompleted`).
+one when an Arc consumer needs a cap), and counts of anything but steps
+(`Rule.Quota.Count` over another label is a rule the Breaker cannot evaluate). USD and
+per-seat quotas (AMPR-544) come without: ending the loop at a reached quota, moving a seat to
+a cheaper model as its budget runs low, and a harness turn's spend, which no event reports.
 
 Within RECALL, two things are deliberately absent. There is no embedding or search
 inside Ampere — a `RecallSource` does its own retrieval — and there is no ranking
