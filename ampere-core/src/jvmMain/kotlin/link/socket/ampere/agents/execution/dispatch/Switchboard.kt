@@ -59,6 +59,7 @@ import link.socket.ampere.agents.execution.verify.VerifyManifest
  * @property maxRepairAttempts How many times an agent-attributable verification failure
  *   is fed back to the agent before the dispatch escalates (AMPR-309, rule 5). A host
  *   failure never spends one.
+ * @property repairModel The model and effort each repair is launched with.
  */
 data class SwitchboardConfig(
     val wave: String,
@@ -69,6 +70,7 @@ data class SwitchboardConfig(
     val maxAgents: Int? = null,
     val shutdownGrace: Duration = ProcessGroups.DEFAULT_GRACE,
     val maxRepairAttempts: Int = DEFAULT_MAX_REPAIR_ATTEMPTS,
+    val repairModel: RepairModelPolicy = RepairModelPolicy.ORIGINAL,
 ) {
     init {
         require(wave.isNotBlank()) { "A wave id is required" }
@@ -149,7 +151,7 @@ data class SwitchboardReport(
  * 3. **Create the worktree** on the work source's suggested branch. Journal
  *    `WORKTREE_CREATED` only after it succeeds.
  * 4. **Materialize the context** — the ticket and its comments where the operator's
- *    tooling puts them ([TicketContext]).
+ *    tooling puts them, and each blocker's beside it as background ([TicketContext]).
  * 5. **Launch the agent** in its own process group, pinned to the worktree, with the
  *    ticket's recommended model and effort ([AgentLauncher]). Journal `AGENT_RUNNING`
  *    with the group's address *before* the agent runs: it is held at a gate until the
@@ -263,9 +265,15 @@ class Switchboard(
         /** Repair runs launched so far; also the attempt number of the next verification. */
         @Volatile var repairs: Int = 0
 
+        /** What the current run is launched with: [model], until a repair chooses otherwise. */
+        @Volatile var runModel: ModelChoice = model
+
+        /** The blocker files written for the first run, relative to the worktree. */
+        @Volatile var blockerPaths: List<String> = emptyList()
+
         /** The run about to start, or running: what it is launched with. */
         fun launchRecord(): AgentRunRecord =
-            AgentRunRecord(attempt = repairs, model = model.model, effort = model.effort)
+            AgentRunRecord(attempt = repairs, model = runModel.model, effort = runModel.effort)
     }
 
     /**
@@ -470,6 +478,7 @@ class Switchboard(
                 escalate(dispatch, Escalations.context(plan.branch))
                 return false
             }
+        dispatch.blockerPaths = writeBlockers(dispatch)
 
         AgentLauncher.checkPinned(plan.path)?.let { why ->
             note("$id: $why")
@@ -478,7 +487,13 @@ class Switchboard(
         }
         if (stopping) return true
 
-        val launch = AgentLaunch(ticketId = id, worktree = plan.path, contextPath = contextPath, model = model)
+        val launch = AgentLaunch(
+            ticketId = id,
+            worktree = plan.path,
+            contextPath = contextPath,
+            model = model,
+            attachments = dispatch.blockerPaths,
+        )
         val gated = runCatching { withContext(Dispatchers.IO) { launcher.startGated(launch) } }.getOrElse { error ->
             note("could not start the agent for $id: ${error.describe()}")
             escalate(dispatch, Escalations.spawn(plan.branch))
@@ -516,6 +531,59 @@ class Switchboard(
         listener.onDispatched(id, plan, model, gated.grouped.address)
         supervisions += supervisionScope.launch(Dispatchers.IO) { supervise(dispatch, gated) }
         return true
+    }
+
+    /**
+     * Write a file for each of the ticket's blockers, and return the paths of those written.
+     *
+     * Background for the agent, so nothing here can end the dispatch: a blocker that
+     * cannot be read gets a file saying so, and one that cannot be written is left out.
+     */
+    private suspend fun writeBlockers(dispatch: Dispatch): List<String> {
+        val ids = dispatch.ticket.blockers.orEmpty().distinct()
+        if (ids.isEmpty()) return emptyList()
+        val messages = closingMessages(ids.toSet())
+        return ids.mapNotNull { id ->
+            runCatching {
+                val blocker = BlockerContext(
+                    id = id,
+                    ticket = workSource.ticket(id).getOrElse { error ->
+                        note("could not read blocker $id of ${dispatch.id}; its file says so: ${error.describe()}")
+                        null
+                    },
+                    comments = workSource.comments(id).getOrElse { error ->
+                        note("could not read the comments of blocker $id; its file says so: ${error.describe()}")
+                        null
+                    },
+                    closingMessage = messages[id],
+                )
+                withContext(Dispatchers.IO) { context.materializeBlocker(dispatch.plan.path, dispatch.ticket, blocker) }
+                context.blockerRelativePath(dispatch.ticket, id)
+            }.getOrElse { error ->
+                note("could not write the file for blocker $id of ${dispatch.id}: ${error.describe()}")
+                null
+            }
+        }
+    }
+
+    /**
+     * The latest closing message still on disk for each of [ids], from every supervisor's
+     * journal in the journal directory: the blocker was usually another instance's run.
+     */
+    private suspend fun closingMessages(ids: Set<String>): Map<String, String> = runCatching {
+        val records = journal.scanAll().flatMap { it.entries }
+            .filter { it.ticketId in ids && it.run?.messageFile != null }
+            .sortedByDescending { it.recordedAt }
+        withContext(Dispatchers.IO) {
+            records.groupBy { it.ticketId }.mapNotNull { (id, runs) ->
+                runs.firstNotNullOfOrNull { record ->
+                    record.run?.messageFile?.let { file -> runCatching { Files.readString(Path.of(file)) }.getOrNull() }
+                }?.let { id to it }
+            }.toMap()
+        }
+    }.getOrElse { error ->
+        note("could not read the journals for the blockers' closing messages: ${error.describe()}")
+        emptyMap()
     }
 
     /**
@@ -811,7 +879,8 @@ class Switchboard(
     /**
      * Feed an agent-attributable failure back to the agent: write the report into the
      * worktree and launch the agent again there, behind the same gate and journaled the
-     * same way as its first run. Null after escalating when it could not be started.
+     * same way as its first run, on the model [SwitchboardConfig.repairModel] chooses.
+     * Null after escalating when it could not be started.
      */
     private suspend fun repair(dispatch: Dispatch, manifest: VerifyManifest, report: VerificationReport): GatedAgent? {
         val branch = dispatch.plan.branch
@@ -831,12 +900,13 @@ class Switchboard(
             return null
         }
 
+        dispatch.runModel = repairModel(dispatch, report)
         val launch = AgentLaunch(
             ticketId = dispatch.id,
             worktree = dispatch.plan.path,
             contextPath = context.relativePath(dispatch.ticket),
-            model = dispatch.model,
-            attachments = listOf(relative),
+            model = dispatch.runModel,
+            attachments = dispatch.blockerPaths + relative,
         )
         val gated = runCatching { withContext(Dispatchers.IO) { launcher.startGated(launch) } }.getOrElse { error ->
             note("could not start the repair run for ${dispatch.id}: ${error.describe()}")
@@ -865,6 +935,15 @@ class Switchboard(
         withContext(Dispatchers.IO) { gated.grouped.terminate(config.shutdownGrace) }
         escalate(dispatch, if (opened.isFailure) Escalations.spawn(branch) else Escalations.interrupted(branch))
         return null
+    }
+
+    /** What the policy chooses for the repair about to start; the first run's choice if it throws. */
+    private fun repairModel(dispatch: Dispatch, report: VerificationReport): ModelChoice = runCatching {
+        val failed = report.withOutcome(GateOutcome.FAILED).map { it.gateId }
+        config.repairModel.choose(dispatch.repairs, failed, dispatch.model)
+    }.getOrElse { error ->
+        note("the repair model policy failed for ${dispatch.id}, so its model is unchanged: ${error.describe()}")
+        dispatch.model
     }
 
     // -----------------------------------------------------------------

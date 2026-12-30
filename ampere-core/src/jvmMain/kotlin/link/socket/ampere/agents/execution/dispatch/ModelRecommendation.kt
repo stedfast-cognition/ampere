@@ -17,6 +17,40 @@ data class ModelChoice(
 }
 
 /**
+ * Chooses what a repair run is launched with (AMPR-535). The run it repairs may have
+ * failed because of its model, or on something a cheaper one can fix.
+ */
+fun interface RepairModelPolicy {
+
+    /**
+     * The choice for repair number [attempt], counted from 1.
+     *
+     * @param failedGateIds The gates the last verification charged to the agent.
+     * @param original What the ticket's first run was launched with.
+     */
+    fun choose(attempt: Int, failedGateIds: List<String>, original: ModelChoice): ModelChoice
+
+    companion object {
+
+        /** Every repair runs on the first run's model and effort. */
+        val ORIGINAL: RepairModelPolicy = RepairModelPolicy { _, _, original -> original }
+
+        /** Every repair runs on [model] and [effort]; a null half keeps the original's. */
+        fun fixed(model: String? = null, effort: String? = null): RepairModelPolicy =
+            RepairModelPolicy { _, _, original ->
+                ModelChoice(
+                    model = model ?: original.model,
+                    effort = effort ?: original.effort,
+                    fromTicket = original.fromTicket - setOfNotNull(
+                        model?.let { ModelChoice.Half.MODEL },
+                        effort?.let { ModelChoice.Half.EFFORT },
+                    ),
+                )
+            }
+    }
+}
+
+/**
  * Reads a ticket's model/effort recommendation line (the AMPR-306 convention from
  * the AMPR-288 dispatch ethnography): the bolded first line of the description.
  *

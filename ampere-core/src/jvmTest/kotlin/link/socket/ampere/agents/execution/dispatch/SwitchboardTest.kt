@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.datetime.Instant
 import link.socket.ampere.agents.domain.event.SupervisorEvent
 import link.socket.ampere.agents.events.InMemoryEventApi
 import link.socket.ampere.agents.events.api.AgentEventApi
@@ -44,6 +45,7 @@ import link.socket.ampere.agents.execution.verify.PreconditionPredicate
 import link.socket.ampere.agents.execution.verify.SideEffects
 import link.socket.ampere.agents.execution.verify.VerifyManifest
 import link.socket.ampere.api.model.TokenUsage
+import link.socket.ampere.canon.CanonWorkStatus
 
 /**
  * The dispatch pipeline end to end, short of a real work source and a real agent
@@ -90,6 +92,7 @@ class SwitchboardTest {
             maxRepairAttempts: Int = SwitchboardConfig.DEFAULT_MAX_REPAIR_ATTEMPTS,
             resultReader: AgentRunResultReader? = ClaudeCodeResultReader,
             eventApi: AgentEventApi? = null,
+            repairModel: RepairModelPolicy = RepairModelPolicy.ORIGINAL,
         ): Switchboard = Switchboard(
             config = SwitchboardConfig(
                 wave = "w1",
@@ -97,13 +100,15 @@ class SwitchboardTest {
                 repositorySlug = FakeDispatchWorkSource.REPOSITORY,
                 shutdownGrace = 2.seconds,
                 maxRepairAttempts = maxRepairAttempts,
+                repairModel = repairModel,
             ),
             workSource = source,
             journal = DispatchJournal.open(journalDir, INSTANCE),
             worktrees = WorktreeProvisioner(repository = repo, root = worktreeRoot, base = "main", git = git),
             launcher = AgentLauncher(
                 AgentLaunchSpec(
-                    command = listOf("/bin/sh", "-c", agent, "agent", "{model}", "{effort}", "{context}", "{ticket}"),
+                    command = listOf("/bin/sh", "-c", agent, "agent") +
+                        listOf("{model}", "{effort}", "{context}", "{ticket}", "{prompt}"),
                     environment = mapOf("PROBE" to probe.toString(), "JOURNAL" to journalFile.toString()),
                     resultReader = resultReader,
                 ),
@@ -140,6 +145,10 @@ class SwitchboardTest {
 
         /** The journal's record of every agent run, launch and stop. */
         fun runs(): List<AgentRunRecord> = journal().entries.mapNotNull { it.run }
+
+        /** The kickoff prompt of run [attempt], when the agent is [recordingAgent]. */
+        fun attachments(attempt: Int): List<String> =
+            Files.readAllLines(probe.resolve("prompt-$attempt")).filter { it.startsWith("- ") }.map { it.drop(2) }
 
         fun worktree(ticketId: String): Path = worktreeRoot.resolve(ticketId.lowercase())
 
@@ -558,6 +567,159 @@ class SwitchboardTest {
     )}}'
         fi
     """.trimIndent()
+
+    /** An agent that keeps each run's prompt and model, and fixes the work on its second run. */
+    private val recordingAgent = """
+        n=0; [ -f "${'$'}PROBE/runs" ] && n=${'$'}(wc -l < "${'$'}PROBE/runs" | tr -d ' ')
+        echo "${'$'}1/${'$'}2" >> "${'$'}PROBE/runs"
+        printf '%s\n' "${'$'}5" > "${'$'}PROBE/prompt-${'$'}n"
+        if [ "${'$'}n" -gt 0 ]; then touch ok; fi
+    """.trimIndent()
+
+    private val ticketFile = ".context/attachments/linear-uuid-AMPR-2/[LINEAR]-AMPR-2.md"
+    private val blockerFile = ".context/attachments/linear-uuid-AMPR-2/blockers/[LINEAR]-AMPR-1.md"
+
+    /** `AMPR-2`, ready, blocked by a Done `AMPR-1` that has one comment. */
+    private fun Harness.addBlockedPair() {
+        source.add(ticket("AMPR-1", status = CanonWorkStatus.DONE))
+        source.addComment("AMPR-1", "The cache is keyed by run id.")
+        source.add(ticket("AMPR-2", blockers = listOf("AMPR-1")))
+    }
+
+    @Test
+    fun `a blocker's ticket, comments and latest closing message reach the agent it blocked`() {
+        if (!posix) return
+        val h = Harness()
+        h.addBlockedPair()
+        val older = Files.writeString(h.root.resolve("older.md"), FIRST_MESSAGE)
+        val newer = Files.writeString(h.root.resolve("newer.md"), REPAIR_MESSAGE)
+        runBlocking {
+            val earlier = DispatchJournal.open(h.journalDir, "switchboard-earlier")
+            listOf(older, newer, h.root.resolve("deleted.md")).forEachIndexed { attempt, file ->
+                earlier.append(
+                    DispatchRecord(
+                        ticketId = "AMPR-1",
+                        supervisorInstanceId = "switchboard-earlier",
+                        worktreePath = "/gone",
+                        branchName = "gone",
+                        phase = DispatchPhase.AGENT_RUNNING,
+                        recordedAt = Instant.fromEpochSeconds(1_700_000_000L + attempt),
+                        run = AgentRunRecord(attempt, "sonnet", "low", messageFile = file.toString()),
+                    ),
+                )
+            }
+            earlier.markCleanShutdown()
+        }
+
+        runOnce(h.switchboard(agent = recordingAgent))
+
+        assertEquals(listOf(ticketFile, blockerFile), h.attachments(0))
+        val text = Files.readString(h.worktree("AMPR-2").resolve(blockerFile))
+        assertTrue("The cache is keyed by run id." in text, text)
+        assertTrue(text.trimEnd().endsWith(REPAIR_MESSAGE), text)
+        assertFalse(FIRST_MESSAGE in text, text)
+        assertTrue(h.source.writes.none { REPAIR_MESSAGE in it.toString() }, "the work source is public")
+    }
+
+    @Test
+    fun `a blocker that becomes unreadable after the claim does not stop the dispatch`() {
+        if (!posix) return
+        val h = Harness()
+        h.addBlockedPair()
+        h.source.claimOutcome = {
+            h.source.unreadable += "AMPR-1"
+            DispatchClaim.Won
+        }
+
+        val report = runOnce(h.switchboard(agent = recordingAgent))
+
+        assertEquals(mapOf("AMPR-2" to DispatchPhase.DONE), report.settled)
+        assertEquals(listOf(ticketFile, blockerFile), h.attachments(0))
+        val text = Files.readString(h.worktree("AMPR-2").resolve(blockerFile))
+        assertTrue("could not be read" in text, text)
+    }
+
+    @Test
+    fun `a blocker file that cannot be written is left out and the dispatch goes on`() {
+        if (!posix) return
+        val h = Harness()
+        h.addBlockedPair()
+        // A file where the blockers directory would go, committed so every worktree has it.
+        val inTheWay = h.repo.resolve(blockerFile).parent
+        Files.createDirectories(inTheWay.parent)
+        Files.writeString(inTheWay, "not a directory")
+        GitFixture.git(h.repo, "add", "-f", ".context")
+        GitFixture.git(h.repo, "commit", "-m", "in the way")
+
+        val report = runOnce(h.switchboard(agent = recordingAgent))
+
+        assertEquals(listOf(ticketFile), h.attachments(0))
+        assertTrue(h.notes.any { "could not write the file for blocker AMPR-1" in it }, h.notes.toString())
+        assertEquals(mapOf("AMPR-2" to DispatchPhase.DONE), report.settled)
+    }
+
+    @Test
+    fun `a repair keeps the blocker files, lists its report last and runs on the policy's model`() {
+        if (!posix) return
+        val h = Harness()
+        h.addBlockedPair()
+        val asked = CopyOnWriteArrayList<Triple<Int, List<String>, String>>()
+
+        runOnce(
+            h.switchboard(
+                agent = recordingAgent,
+                verification = verification(okGate),
+                repairModel = { attempt, failed, original ->
+                    asked += Triple(attempt, failed, original.model)
+                    ModelChoice("opus", "high")
+                },
+            ),
+        )
+
+        assertEquals(listOf(ticketFile, blockerFile), h.attachments(0))
+        assertEquals(listOf(ticketFile, blockerFile, ".context/verification/attempt-1.md"), h.attachments(1))
+        assertEquals(listOf(Triple(1, listOf("app-test"), "sonnet")), asked)
+        assertEquals(listOf("sonnet/low", "opus/high"), Files.readAllLines(h.probe.resolve("runs")))
+        assertEquals(
+            listOf("0 sonnet/low", "0 sonnet/low", "1 opus/high", "1 opus/high"),
+            h.runs().map { "${it.attempt} ${it.model}/${it.effort}" },
+        )
+    }
+
+    @Test
+    fun `with no blockers and no policy the prompts and the repair's model are the ticket's alone`() {
+        if (!posix) return
+        val h = Harness()
+        h.source.add(ticket("AMPR-2"))
+
+        runOnce(h.switchboard(agent = recordingAgent, verification = verification(okGate)))
+
+        assertEquals(
+            "The user has attached these files. Read them before proceeding.\n- $ticketFile\n",
+            Files.readString(h.probe.resolve("prompt-0")),
+        )
+        assertEquals(listOf(ticketFile, ".context/verification/attempt-1.md"), h.attachments(1))
+        assertEquals(listOf("sonnet/low", "sonnet/low"), Files.readAllLines(h.probe.resolve("runs")))
+    }
+
+    @Test
+    fun `a repair policy that throws leaves the repair on the first run's model`() {
+        if (!posix) return
+        val h = Harness()
+        h.source.add(ticket("AMPR-2"))
+
+        val report = runOnce(
+            h.switchboard(
+                agent = recordingAgent,
+                verification = verification(okGate),
+                repairModel = { _, _, _ -> error("no idea") },
+            ),
+        )
+
+        assertEquals(listOf("sonnet/low", "sonnet/low"), Files.readAllLines(h.probe.resolve("runs")))
+        assertTrue(h.notes.any { "repair model policy failed" in it }, h.notes.toString())
+        assertEquals(mapOf("AMPR-2" to DispatchPhase.DONE), report.settled)
+    }
 
     private fun modelUsage(tokens: Int) = """"modelUsage":{"m":{"inputTokens":$tokens,"outputTokens":$tokens}}"""
 

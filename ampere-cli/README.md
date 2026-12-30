@@ -217,7 +217,9 @@ claimed on the issue tracker (which moves it to In Progress), given its own git 
 on the tracker's suggested branch name, written into that worktree at
 `.context/attachments/…` the way a hand-dispatched agent receives it, and handed to an
 agent launched in its own process group, pinned to the worktree, with the model and
-effort the ticket's recommendation line names.
+effort the ticket's recommendation line names. Each of the ticket's blockers is written
+beside it, in `blockers/`, as background: its description, its comments, and the closing
+message of the agent that worked on it when this machine still has one.
 
 ```bash
 ampere dispatch --wave w1 --work-source https://mcp.example/mcp            # one pass, then supervise
@@ -237,8 +239,9 @@ exit with an open pull request for the branch is verified (the Breaker): the bas
 branch's `.ampere/verify.yml` gates run in the worktree, one at a time, and only a fully
 green run moves the ticket to In Review with a `verified:` comment linking the pull
 request. A gate the agent's change broke is fed back to it, in the same worktree, up to
-`--max-repairs` times (default 2); a host problem — a timeout, a missing tool or
-precondition, a failure that does not reproduce — escalates at once without spending a
+`--max-repairs` times (default 2), on the ticket's model and effort unless
+`--repair-model` or `--repair-effort` replaces that half for every repair; a host
+problem — a timeout, a missing tool or precondition, a failure that does not reproduce — escalates at once without spending a
 repair. Gate logs are under `~/.ampere/supervisor/runs/<instance>/<ticket>.verify/`.
 Anything else is escalated with an `esc:` comment and `gate:escalated`. A `research` ticket always ends at
 `gate:awaiting-verdict` and an escalation. The Switchboard never removes a gate, closes

@@ -32,6 +32,7 @@ import link.socket.ampere.agents.execution.dispatch.DispatchPhase
 import link.socket.ampere.agents.execution.dispatch.ModelChoice
 import link.socket.ampere.agents.execution.dispatch.ModelRecommendations
 import link.socket.ampere.agents.execution.dispatch.Refusal
+import link.socket.ampere.agents.execution.dispatch.RepairModelPolicy
 import link.socket.ampere.agents.execution.dispatch.RunSupervisor
 import link.socket.ampere.agents.execution.dispatch.Switchboard
 import link.socket.ampere.agents.execution.dispatch.SwitchboardConfig
@@ -161,6 +162,16 @@ class DispatchCommand(
         help = "Feed a failed verification back to the agent at most this many times before escalating",
     ).int().default(SwitchboardConfig.DEFAULT_MAX_REPAIR_ATTEMPTS)
 
+    private val repairModel by option(
+        "--repair-model",
+        help = "Model for every repair run (default: the ticket's)",
+    )
+
+    private val repairEffort by option(
+        "--repair-effort",
+        help = "Effort for every repair run (default: the ticket's)",
+    )
+
     private val instanceId by option("--instance", help = "This supervisor's instance id")
         .default("switchboard-${ProcessHandle.current().pid()}-${UUID.randomUUID().toString().take(8)}")
 
@@ -190,6 +201,9 @@ class DispatchCommand(
         terminal.println("  Worktrees:   $worktrees ${dim("from $base")}")
         terminal.println("  Agent:       $agentBinary ${dim("(default $defaultModel, $defaultEffort; $permissionMode)")}")
         terminal.println("  Verify:      $base:.ampere/verify.yml ${dim("(up to $maxRepairs repair attempts)")}")
+        if (repairModel != null || repairEffort != null) {
+            terminal.println("  Repairs:     ${repairModel ?: "the ticket's model"}, ${repairEffort ?: "the ticket's effort"}")
+        }
         terminal.println("  Work source: $workSourceUri")
         terminal.println("  Instance:    $instanceId")
 
@@ -215,6 +229,7 @@ class DispatchCommand(
                 pollInterval = pollSeconds.seconds,
                 maxAgents = maxAgents,
                 maxRepairAttempts = maxRepairs,
+                repairModel = RepairModelPolicy.fixed(model = repairModel, effort = repairEffort),
             ),
             workSource = LinearDispatchWorkSource(workSource, project = project),
             journal = journal,
