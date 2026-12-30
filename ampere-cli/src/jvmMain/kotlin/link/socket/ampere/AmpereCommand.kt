@@ -20,10 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import link.socket.ampere.agents.definition.AgentId
-import link.socket.ampere.agents.domain.knowledge.KnowledgeRepository
-import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
-import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.cli.goal.ARC_SETTLE_GRACE
 import link.socket.ampere.cli.goal.ArcShutdownHook
 import link.socket.ampere.cli.goal.GoalHandler
@@ -59,13 +55,15 @@ import link.socket.ampere.cli.watch.presentation.EventSignificance
 import link.socket.ampere.cli.watch.presentation.WatchPresenter
 import link.socket.ampere.cli.watch.presentation.WatchViewState
 import link.socket.ampere.renderer.HelpOverlayRenderer
+import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
+import link.socket.ampere.domain.ai.model.AIModel_Claude
+import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
 import link.socket.ampere.domain.arc.AmpereRuntime
 import link.socket.ampere.domain.arc.ArcConfig
 import link.socket.ampere.domain.arc.ArcOutcome
 import link.socket.ampere.domain.arc.ArcRegistry
-import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepository
-import link.socket.ampere.domain.arc.CompletionManifestSink
-import link.socket.ampere.goal.GoalBranch
+import link.socket.ampere.llm.BundledUpstreamLlmClient
+import link.socket.ampere.llm.UpstreamLlmClient
 import link.socket.ampere.terminal.TerminalFactory
 
 /**
@@ -108,7 +106,8 @@ class AmpereCommand(
         Arc Configuration:
           --arc / -a <name>     Select arc workflow pattern
           --list-arcs           List available arc configurations
-          --use-arc-phases      Use Arc phases (Charge -> Flow -> Pulse)
+          --use-arc-phases      Use Arc phases (Charge -> Flow -> Pulse); every
+                                role makes model calls on every tick
 
         Workspace (where agents may write; nothing else is reachable):
           --workspace / -w <dir>  Confine agent file writes to <dir>
@@ -157,7 +156,8 @@ class AmpereCommand(
 
     private val useArcPhases: Boolean by option(
         "--use-arc-phases",
-        help = "Execute goal using Arc phases (Charge -> Flow -> Pulse) instead of direct agent execution"
+        help = "Execute goal using Arc phases (Charge -> Flow -> Pulse) instead of direct agent execution. " +
+            "Every role in the arc makes model calls on every tick, so a run costs more than a plain --goal"
     ).flag(default = false)
 
     private val headless: Boolean by option(
@@ -327,12 +327,7 @@ class AmpereCommand(
                             goal = goal!!,
                             arcConfig = selectedArc,
                             agentScope = agentScope,
-                            manifestSink = context.completionManifestSink,
-                            workspace = context.workspace,
-                            eventApiFactory = context.environmentService::createEventApi,
-                            knowledgeRepository = context.knowledgeRepository,
-                            outcomeRepository = context.outcomeMemoryRepository,
-                            goalBranch = context.goalBranch,
+                            context = context,
                             jazzPane = jazzPane,
                         ) { status -> systemStatus = status }
                     } else {
@@ -694,34 +689,13 @@ class AmpereCommand(
         goal: String,
         arcConfig: ArcConfig,
         agentScope: CoroutineScope,
-        manifestSink: CompletionManifestSink,
-        workspace: ExecutionWorkspace,
-        eventApiFactory: (AgentId) -> AgentEventApi,
-        knowledgeRepository: KnowledgeRepository,
-        outcomeRepository: OutcomeMemoryRepository,
-        goalBranch: GoalBranch,
+        context: AmpereContext,
         jazzPane: CognitiveProgressPane,
         updateStatus: (StatusBar.SystemStatus) -> Unit,
     ) {
         agentScope.launch {
             try {
-                // AMPR-300: the run is confined to the CLI's explicitly resolved workspace, not the CWD.
-                val projectDirPath = workspace.baseDirectory
-                val runtime = AmpereRuntime.create(
-                    arcConfig = arcConfig,
-                    projectDirPath = projectDirPath,
-                    agentScope = agentScope,
-                    completionManifestSink = manifestSink::record,
-                    // AMPR-402: a door and a knowledge store per spawned agent, so the run's
-                    // telemetry is persisted and Pulse can close the loop by storing what the
-                    // run learned. Without both, Pulse builds learnings and stores none.
-                    eventApiFactory = eventApiFactory,
-                    knowledgeRepository = knowledgeRepository,
-                    // AMPR-406: so `ampere outcomes ticket <runId>` can answer for this run.
-                    outcomeRepository = outcomeRepository,
-                    // AMPR-419: the run's goal tree on the Field's Goal branch, under its id.
-                    goalBranch = goalBranch,
-                )
+                val runtime = createArcRuntime(context, arcConfig, agentScope)
                 val shutdownHook = ArcShutdownHook(cancelRun = runtime::cancel).install()
 
                 jazzPane.setPhase(CognitiveProgressPane.Phase.INITIALIZING, "Charging: Analyzing project...")
@@ -826,12 +800,7 @@ class AmpereCommand(
                             goal = effectiveGoal,
                             arcConfig = selectedArc,
                             agentScope = agentScope,
-                            manifestSink = context.completionManifestSink,
-                            workspace = context.workspace,
-                            eventApiFactory = context.environmentService::createEventApi,
-                            knowledgeRepository = context.knowledgeRepository,
-                            outcomeRepository = context.outcomeMemoryRepository,
-                            goalBranch = context.goalBranch,
+                            context = context,
                         )
                         isOneShot = true
                     } else {
@@ -908,28 +877,9 @@ class AmpereCommand(
         goal: String,
         arcConfig: ArcConfig,
         agentScope: CoroutineScope,
-        manifestSink: CompletionManifestSink,
-        workspace: ExecutionWorkspace,
-        eventApiFactory: (AgentId) -> AgentEventApi,
-        knowledgeRepository: KnowledgeRepository,
-        outcomeRepository: OutcomeMemoryRepository,
-        goalBranch: GoalBranch,
+        context: AmpereContext,
     ) {
-        // AMPR-300: the run is confined to the CLI's explicitly resolved workspace, not the CWD.
-        val projectDirPath = workspace.baseDirectory
-        val runtime = AmpereRuntime.create(
-            arcConfig = arcConfig,
-            projectDirPath = projectDirPath,
-            agentScope = agentScope,
-            completionManifestSink = manifestSink::record,
-            // AMPR-402: see the TUI path above — both are needed for Pulse to store anything.
-            eventApiFactory = eventApiFactory,
-            knowledgeRepository = knowledgeRepository,
-            // AMPR-406: see the TUI path above.
-            outcomeRepository = outcomeRepository,
-            // AMPR-419: see the TUI path above.
-            goalBranch = goalBranch,
-        )
+        val runtime = createArcRuntime(context, arcConfig, agentScope)
         val shutdownHook = ArcShutdownHook(cancelRun = runtime::cancel).install()
 
         // `execute()` runs Charge itself; a preceding `executeChargeOnly` would double the
@@ -978,6 +928,41 @@ class AmpereCommand(
 
     companion object {
         const val HEADLESS_AGENT_ID: String = "ampere-headless"
+
+        /**
+         * The runtime behind `--use-arc-phases`, for the dashboard and headless paths alike.
+         *
+         * Its agents call the model `ampere.yaml` configures, or [GoalHandler]'s fallback when it
+         * configures none, through [upstreamLlmClient] (AMPR-551). The bundled transport is this command's
+         * choice: [AmpereRuntime.create] defaults to none (AMPR-236).
+         */
+        internal fun createArcRuntime(
+            context: AmpereContext,
+            arcConfig: ArcConfig,
+            agentScope: CoroutineScope,
+            upstreamLlmClient: UpstreamLlmClient = BundledUpstreamLlmClient,
+        ): AmpereRuntime = AmpereRuntime.create(
+            arcConfig = arcConfig,
+            // AMPR-300: the run is confined to the CLI's explicitly resolved workspace, not the CWD.
+            projectDirPath = context.workspace.baseDirectory,
+            agentScope = agentScope,
+            completionManifestSink = context.completionManifestSink::record,
+            // AMPR-402: a door and a knowledge store per spawned agent, so the run's telemetry is
+            // persisted and Pulse can close the loop by storing what the run learned. Without
+            // both, Pulse builds learnings and stores none.
+            eventApiFactory = context.environmentService::createEventApi,
+            knowledgeRepository = context.knowledgeRepository,
+            // AMPR-406: so `ampere outcomes ticket <runId>` can answer for this run.
+            outcomeRepository = context.outcomeMemoryRepository,
+            // AMPR-419: the run's goal tree on the Field's Goal branch, under its id.
+            goalBranch = context.goalBranch,
+            upstreamLlmClient = upstreamLlmClient,
+            // Keep the fallback the same as GoalHandler.activateGoal's.
+            aiConfiguration = context.aiConfiguration ?: AIConfiguration_Default(
+                provider = AIProvider_Anthropic,
+                model = AIModel_Claude.Sonnet_5,
+            ),
+        )
 
         internal fun formatHeadlessEvent(event: Event): String {
             val summary = runCatching {

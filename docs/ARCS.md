@@ -23,7 +23,7 @@ Building potential. The system prepares by understanding the project context and
 
 - Analyze project structure (from `AGENTS.md`, `README.md`, etc.)
 - Decompose the user's goal into a `GoalTree`. This is a regex split on
-  `and then` / `then` / `and` / `;` / newline (`ChargePhase.kt:388-392`), not a
+  `and then` / `then` / `and` / `;` / newline (`ChargePhase.kt:393-397`), not a
   model call — one goal node per clause.
 - Persist that tree as the run's goals on the Field's Goal branch when the
   runtime has one ([AMPR-419](https://linear.app/miley/issue/AMPR-419)): one
@@ -33,7 +33,7 @@ Building potential. The system prepares by understanding the project context and
   wire a branch; the eval Bench does not.
 - Spawn the agents defined for this arc: one `SparkBasedAgent` per configured
   role, with the project spark, the role spark and any extra sparks stacked
-  (`ChargePhase.kt:399-425`). Each spawn gets a fresh id and is not entered
+  (`ChargePhase.kt:404-430`). Each spawn gets a fresh id and is not entered
   in the Subject registry, so there is no identity across runs. Every agent is
   spawned with phase brackets on and phase guidance off (AMPR-441), so the run's
   trace shows its phases while its prompts stay what they are with phases off.
@@ -100,25 +100,31 @@ Convergence and delivery. The system evaluates completion and delivers results.
 
 ## Usage
 
-### Zero-config (recommended)
+### From the CLI
+An Arc runs only when both `--goal` and `--use-arc-phases` are given:
+
 ```bash
-ampere                          # Uses startup-saas by default
-ampere --arc devops-pipeline
+ampere --goal "Add a health check" --use-arc-phases                        # startup-saas, the default arc
+ampere --goal "Roll out v2" --use-arc-phases --arc devops-pipeline
+ampere --list-arcs
 ```
 
-### Custom override
-Create `.ampere/arc.yaml` to customize:
+A bare `ampere` opens an idle dashboard and runs no Arc. Without `--use-arc-phases`, `--goal` runs
+a single code agent and `--arc` has no effect.
 
-```yaml
-# Only specify what differs from default
-name: startup-saas
+The agents call the model in the `ai:` section of `ampere.yaml`, or Claude Sonnet 5 when there is
+none, directly at its provider ([AMPR-551](https://linear.app/miley/issue/AMPR-551)). Every role
+makes model calls on every tick, so a run can cost several times what a plain `--goal` does.
 
-agents:
-  - role: pm
-  - role: code
-    sparks: [rust-expert]  # Add extra spark
-  - role: qa
-```
+### From Kotlin
+`AmpereRuntime.create` takes the model as `aiConfiguration` and the transport as
+`upstreamLlmClient`. The transport has no default: without one no agent can call a model, every
+plan is blank, and Flow runs to `maxFlowTicks`.
+
+### Custom arcs
+Nothing reads an Arc file: a `.ampere/arc.yaml` has no effect. To change a built-in arc, build an
+`ArcConfig` in Kotlin and pass it to the runtime. `ArcConfigLoader.load` merges one that names only
+what differs over the built-in arc of the same name.
 
 ## Orchestration Types
 

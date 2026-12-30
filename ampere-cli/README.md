@@ -148,10 +148,15 @@ ampere -g "Add authentication to API"
 ampere --issues                  # Continuous issue work
 ampere --issue 42                # Specific issue
 
-# Use arc workflow patterns
-ampere --arc devops-pipeline     # Use a specific arc
+# Run the goal through an arc (default: startup-saas)
+ampere --goal "Add a health check" --use-arc-phases
+ampere --goal "Roll out v2" --use-arc-phases --arc devops-pipeline
 ampere --list-arcs               # List available arcs
 ```
+
+An arc runs only with both `--goal` and `--use-arc-phases`; `--arc` on its own changes nothing. Its
+agents call the model in the `ai:` section of `ampere.yaml`. Every role makes model calls on every
+tick, so an arc run can cost several times what a plain `--goal` does. See [ARCS.md](../docs/ARCS.md).
 
 The TUI displays the agent's cognitive cycle progress in real-time.
 
