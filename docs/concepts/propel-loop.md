@@ -92,7 +92,9 @@ brackets four:
   follows, and keeps the run from ending `Succeeded` (AMPR-548). Its brackets carry the cycle they belong to
   (`CognitivePhaseEvent.cycle`, AMPR-487). Every seat's prompt opens on its charter, or
   on its role's `RoleConfig.instructions` when it has none and the host can resolve them
-  (AMPR-552). See *Where it lives* and [HostedRun](hosted-run.md).
+  (AMPR-552). Every phase's model call routes as its seat: the role's declared model and
+  effort are on it, under the role's id (AMPR-545). See *Where it lives* and
+  [HostedRun](hosted-run.md).
 
 ### One loop: what the Arc and a hosted run share
 

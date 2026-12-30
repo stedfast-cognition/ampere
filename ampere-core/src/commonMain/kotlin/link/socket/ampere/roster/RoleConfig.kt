@@ -27,9 +27,11 @@ import link.socket.ampere.probe.ProbeId
  *   [reviewsAreAcyclic].
  * @property execution Which model, at what effort, this seat's calls should run
  *   (AMPR-413). Null — the default — declares no preference and whatever fills the
- *   seat keeps its own. It reaches routing as tags on a
- *   [RoutingContext][link.socket.ampere.agents.domain.routing.RoutingContext]
- *   rather than as a routing rule of its own: see [withSeat].
+ *   seat keeps its own. A hosted run puts it on every model call the seat makes
+ *   (AMPR-545): both reach routing as tags on a
+ *   [RoutingContext][link.socket.ampere.agents.domain.routing.RoutingContext], and the
+ *   effort is also the call's preferred reasoning. The model id is never resolved here, so
+ *   it takes effect only through a routing rule that names its tag: see [withSeat].
  */
 @Serializable
 data class RoleConfig(

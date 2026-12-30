@@ -565,8 +565,9 @@ internal class RosterRunHost(
             ),
             _outcomeRepository = descriptor.memory?.outcomes,
             _perceptionContextBuilder = perceptionContextBuilder,
-            // AMPR-543: who the calls were for, beside the agent id that says who made them.
-            _seat = config.id.value,
+            // Who the calls were for, beside the agent id that says who made them (AMPR-543),
+            // and what they route as: the seat's declared model and effort (AMPR-545).
+            _seat = config,
         )
 
         opening?.let { agent.spark<SparkBasedAgent<AgentState>>(it) }

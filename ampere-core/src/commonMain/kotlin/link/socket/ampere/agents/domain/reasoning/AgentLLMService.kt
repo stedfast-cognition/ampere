@@ -40,6 +40,8 @@ import link.socket.ampere.llm.UpstreamCompletion
 import link.socket.ampere.llm.UpstreamLlmClient
 import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.upstreamRefusal
+import link.socket.ampere.roster.RoleConfig
+import link.socket.ampere.roster.withSeat
 import link.socket.ampere.util.ioDispatcher
 import link.socket.ampere.util.logWith
 
@@ -164,10 +166,13 @@ class AgentLLMService(
      */
     private val activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
     /**
-     * The hosted run's seat this service calls for, stamped on each call's
-     * [ProviderCallCompletedEvent.seat] (AMPR-543). Null for an agent that fills no seat.
+     * The hosted run's seat this service calls for. Its id is stamped on each call's
+     * [ProviderCallCompletedEvent.seat] (AMPR-543), and every call routes as the seat: its
+     * declared model and effort are on the context the relay resolves, under its id as the
+     * [RoutingContext.agentRole] (AMPR-545). Null for an agent that fills no seat, whose
+     * calls route on the context they were made with.
      */
-    private val seat: String? = null,
+    private val seat: RoleConfig? = null,
 ) {
 
     init {
@@ -198,7 +203,8 @@ class AgentLLMService(
      *   [AIModelFeatures.supportsSamplingParameters][link.socket.ampere.domain.ai.model.AIModelFeatures.supportsSamplingParameters]
      *   is `false`.
      * @param maxTokens Maximum tokens in response
-     * @param routingContext Optional routing context for CognitiveRelay-based model selection
+     * @param routingContext Optional routing context for CognitiveRelay-based model selection.
+     *   A service that calls for a hosted seat routes it as that seat.
      * @return The raw LLM response text
      */
     suspend fun call(
@@ -329,19 +335,24 @@ class AgentLLMService(
                 this
             }
 
+        // AMPR-545: the one place a hosted seat's declaration joins a call, so that no call
+        // site can forget it. A call made with no context gets one, or it would route as
+        // nobody's.
+        val seatedRoutingContext = seat?.let { (routingContext ?: RoutingContext()).routedAs(it) } ?: routingContext
+
         // Thread per-agent rung floor into requirements before relay resolves.
         // Floors compose as the stricter of the two (AMPR-229): a call site asking
         // for FOUR through an agent declaring THREE stays at FOUR. Replacing the
         // call-site floor with the agent's would be a silent downgrade.
         val effectiveRoutingContext = agentConfiguration.agentDefinition.minimumRung?.let { rung ->
-            routingContext?.let { ctx ->
+            seatedRoutingContext?.let { ctx ->
                 val existing = ctx.requirements ?: CapabilityRequirement()
                 val mergedRequirements = existing.copy(
                     minRung = existing.minRung?.let { maxOf(it, rung) } ?: rung,
                 )
                 ctx.copy(requirements = mergedRequirements).withProbedLocalCapacity()
             } ?: RoutingContext(requirements = CapabilityRequirement(minRung = rung)).withProbedLocalCapacity()
-        } ?: routingContext?.withProbedLocalCapacity()
+        } ?: seatedRoutingContext?.withProbedLocalCapacity()
 
         val messages = listOf(
             ChatMessage(
@@ -636,6 +647,14 @@ class AgentLLMService(
     }
 
     /**
+     * This context as a call made by [seat]: its declared execution through [withSeat], and
+     * its id as the role a [RoutingRule.ByRole][link.socket.ampere.agents.domain.routing.RoutingRule.ByRole]
+     * compares. Only routing reads the id; the role a prompt states is the caller's.
+     */
+    private fun RoutingContext.routedAs(seat: RoleConfig): RoutingContext =
+        withSeat(seat).copy(agentRole = seat.id.value)
+
+    /**
      * This context with its requirement widened to ask for at least [tokensNeeded] of
      * context window. A context with no requirement is returned unchanged, and a caller
      * that already asked for more room keeps its figure — the fit only ever raises.
@@ -791,7 +810,7 @@ class AgentLLMService(
                     via = via,
                     transportChoosesModel = transportChoosesModel,
                     refusal = refusal,
-                    seat = seat,
+                    seat = seat?.id?.value,
                     finishReason = finishReason,
                 ),
                 causedBy = causedBy,

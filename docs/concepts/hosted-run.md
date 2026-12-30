@@ -564,10 +564,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     blank text adds nothing. The spark carries no frontmatter, so it changes no seat's tools.
     `open` and `resume` both resolve before anything is registered, claimed or built, so a
     resolver that throws strands no hold. Of the rest of a `RoleConfig`, the run reads `id`,
-    `tools` and `execution` (recorded on the plan's steps, not routed on); it does not read
-    `title` or `reviews`.
+    `tools` and `execution` (invariant 34); it does not read `title` or `reviews`.
 33. **A run says what it cost, from its record, and each call names its seat** (AMPR-543).
-    `buildSeat` hands each seat's agent its `RoleId.value`, which reaches
+    `buildSeat` hands each seat's agent its `RoleConfig`, whose `id.value` reaches
     `ProviderCallCompletedEvent.seat` and `JudgmentRecorded.seat`; the agent id beside it is
     still who made the call. `RunResult.usage` is `RunUsage.of` over the events filed under the
     run id when `execute()` returned, taken before LEARN; `HostedRun.usage()` reads the record
@@ -579,6 +578,17 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     once as it settles. A token or USD quota is read through the same fold (AMPR-544), so it
     and `RunResult.usage` cannot disagree about what a call cost. `usage()` has no default body, so
     a consumer's own `HostedRun` fake has to implement it.
+34. **Every model call a seat makes routes as the seat** (AMPR-545). The same `RoleConfig`
+    reaches `AgentLLMService`, which puts the seat's `execution` on each call's routing
+    context and its `id.value` in `agentRole`: PERCEIVE, PLAN, a tool's parameter call, a
+    reasoning step and a model-backed LEARN alike. A declared model is a tag, so it moves a
+    call only when a `ByTag` rule on that seat's `cognitiveRelay` names it. The run never
+    resolves the id and does not refuse one no rule routes. A declared effort needs no rule
+    and no relay: it is what the call asks for when the call asked for nothing, capped by
+    what its output budget affords, on a model that takes an effort. A seat with no
+    `execution` sends the requests it would have sent. The `execution` copied onto a plan's
+    steps is the record of what each was meant to run at, and nothing routes on it. The role
+    a seat's prompts state is unchanged. See [CognitiveRelay](cognitive-relay.md).
 
 ## How it composes
 
@@ -846,6 +856,10 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
   a call. It is also the seat's, not the run's: `plan`, `perceive` and `learn` act only on the
   host seat, which is the one that makes those calls, and `reasoningStep` on whichever seat the
   step was placed with.
+- **Declaring a model on a role and giving its seat no relay.** The run carries the id and
+  never resolves it, so without a `ByTag` rule every call still goes to the seat's
+  `aiConfiguration`, with no error to say so. Either write the rule, or resolve the name
+  first and build the seat on that configuration (AMPR-545).
 - **Billing a run from `RunResult.usage`.** It is taken before LEARN. A run under
   `LearnPolicy.ModelBacked` makes one more call in `close()`; read `HostedRun.usage()` after it.
 - **Matching a step's error text to learn that the transport refused the call.** The text is
