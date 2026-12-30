@@ -78,8 +78,8 @@ class ClaudeCodeExecutorTest {
     }
 
     @Test
-    fun `the default command is Zed's adapter through npx and an empty one is refused`() {
-        assertEquals(listOf("npx", "@zed-industries/claude-code-acp"), CLAUDE_CODE_ACP_COMMAND)
+    fun `the default command is the ACP adapter at a pinned version through npx and an empty one is refused`() {
+        assertEquals(listOf("npx", "@agentclientprotocol/claude-agent-acp@0.120.1"), CLAUDE_CODE_ACP_COMMAND)
         assertFailsWith<IllegalArgumentException> { AcpCodeExecutor.claudeCode(command = emptyList()) }
     }
 
