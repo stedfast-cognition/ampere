@@ -1,6 +1,7 @@
 package link.socket.ampere.config
 
 import link.socket.ampere.agents.config.AgentActionAutonomy
+import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.agents.tools.mcp.McpProtocol
 import link.socket.ampere.agents.tools.mcp.McpServerConfiguration
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
@@ -125,6 +126,23 @@ object ConfigConverter {
             )
         }
     }
+
+    /**
+     * The configuration a `team` role's own `model` names (AMPR-557), or null when it names
+     * none. It is [ai] with that one model swapped in: the same provider, maker and backups.
+     */
+    fun toRoleConfiguration(ai: AIProviderConfig, agent: AgentConfig): AIConfiguration? =
+        agent.model?.let { model -> toAIConfiguration(ai.copy(model = model)) }
+
+    /**
+     * What a `team` role declares about how its calls run (AMPR-557), its model by wire name,
+     * or null when it declares neither a model nor an effort.
+     */
+    fun toRoleExecution(ai: AIProviderConfig, agent: AgentConfig): ExecutionAssignment? =
+        ExecutionAssignment(
+            model = toRoleConfiguration(ai, agent)?.model?.name,
+            effort = agent.effort,
+        ).takeIf { it.model != null || it.effort != null }
 
     /**
      * Convert a role string to an AgentRole.

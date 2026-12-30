@@ -20,6 +20,7 @@ import link.socket.ampere.agents.domain.routing.CognitiveRelayImpl
 import link.socket.ampere.agents.domain.routing.RelayConfig
 import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
 import link.socket.ampere.agents.domain.routing.capability.InMemoryModelDescriptorRegistry
+import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.utils.generateUUID
@@ -31,6 +32,9 @@ import link.socket.ampere.llm.decide.UpstreamDecisionClient
 import link.socket.ampere.plug.PlugManifest
 import link.socket.ampere.plug.permission.SqlDelightUserGrantStore
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.roster.PromptRef
+import link.socket.ampere.roster.RoleConfig
+import link.socket.ampere.roster.RoleId
 
 /**
  * Factory for creating agents with Spark-based cognitive differentiation.
@@ -277,12 +281,22 @@ class SparkAgentFactory(
      *   [floorEnforcingRelay] when no relay was injected, so the floor is enforced rather than ignored.
      *   Null declares no floor and keeps the agent on its configured model. A floor below `ONE` is
      *   refused (AMPR-459), and so is an Arc that declares one, before it gets here.
+     * @param aiConfiguration The model this agent's calls default to (AMPR-557). Null uses the
+     *   factory's `defaultAiConfiguration`. Pass no [minimumRung] with it to keep the agent on it.
+     * @param role The name of the role this agent fills. Read only with [execution].
+     * @param execution What the role declares about how its calls run (AMPR-557). Every model call
+     *   then carries the declared effort and is routed and recorded under [role], as a hosted
+     *   seat's is (AMPR-545). It never picks the model: resolve that into [aiConfiguration].
+     *   Null leaves the agent's calls as they were.
      * @return A bare agent ready for custom Spark configuration
      */
     fun createAgent(
         id: AgentId,
         affinity: CognitiveAffinity,
         minimumRung: CapabilityRung? = null,
+        aiConfiguration: AIConfiguration? = null,
+        role: String? = null,
+        execution: ExecutionAssignment? = null,
     ): SparkBasedAgent<CodeState> {
         val eventApi = createEventApi?.invoke(id)
         val memoryService = createMemoryService(id, eventApi)
@@ -293,7 +307,7 @@ class SparkAgentFactory(
             initialState = CodeState.blank,
             _eventApi = eventApi,
             _memoryService = memoryService,
-            _aiConfiguration = defaultAiConfiguration,
+            _aiConfiguration = aiConfiguration ?: defaultAiConfiguration,
             _observabilityScope = scope,
             _cognitiveRelay = cognitiveRelay ?: minimumRung?.let { floorEnforcingRelay },
             _minimumRung = minimumRung,
@@ -305,6 +319,7 @@ class SparkAgentFactory(
             _workspace = workspace,
             _cognitiveConfig = cognitiveConfig,
             _outcomeRepository = outcomeRepository,
+            _seat = declaredSeat(role, execution),
         )
     }
 
@@ -358,6 +373,22 @@ class SparkAgentFactory(
         val spark: ProjectSpark get() = projectSpark
     }
 }
+
+/**
+ * The seat an agent outside a roster routes its calls as (AMPR-557), or null when its role
+ * declares no [execution]. Only the id and the execution are read off an agent's seat; the
+ * prompt reference is one nothing resolves, because this role's prompt is its spark stack.
+ */
+internal fun declaredSeat(role: String?, execution: ExecutionAssignment?): RoleConfig? =
+    execution?.let {
+        val name = requireNotNull(role) { "An agent's execution needs the name of the role that declares it." }
+        RoleConfig(
+            id = RoleId(name),
+            title = name,
+            instructions = PromptRef(id = name, version = 1),
+            execution = it,
+        )
+    }
 
 /**
  * Helper extension to apply a spark with simpler syntax.

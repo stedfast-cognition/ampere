@@ -57,6 +57,7 @@ object ArcConfigLoader {
      * - orchestration: user override if non-default, otherwise base
      * - concurrency: user override if non-default, otherwise base
      * - agents: merge by role, combining sparks
+     * - an agent's execution: user override if set, taken whole, otherwise base
      * - minimumRung: the stricter of base and override, so an override can raise
      *   a floor but never lower it (AMPR-360)
      *
@@ -105,6 +106,7 @@ object ArcConfigLoader {
         return base.copy(
             sparks = mergedSparks,
             minimumRung = stricterFloor(base.minimumRung, override.minimumRung),
+            execution = override.execution ?: base.execution,
         )
     }
 

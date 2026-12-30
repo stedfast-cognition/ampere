@@ -70,7 +70,9 @@ ai:
 # Team Composition
 # ----------------
 # Define the agents that will work together on your goals.
-# Each agent has a role and optional personality traits.
+# Each agent has a role and optional personality traits. A role can also name its
+# own `model`, from the list above for the provider under `ai`, and an `effort`
+# (low, medium or high). See "A Model per Role" below.
 team:
   # Product Manager: Coordinates work, breaks down tasks, makes decisions
   - role: product-manager
@@ -98,6 +100,18 @@ team:
 # - architect: Designs system architecture and APIs
 # - security-reviewer: Reviews code for security issues
 # - technical-writer: Creates documentation
+
+# A Model per Role (optional):
+# ----------------------------
+# A role that names neither runs as it always has. A name that is not in the list
+# stops the CLI at startup. Read for product-manager, engineer and qa-tester, the
+# roles the CLI builds an agent for. `--goal` builds its own agent and does not
+# read them.
+#
+#   team:
+#     - role: engineer
+#       model: opus-5.6
+#       effort: high
 
 # Personality Traits:
 # -------------------

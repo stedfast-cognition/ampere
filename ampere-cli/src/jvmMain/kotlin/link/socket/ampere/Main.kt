@@ -11,6 +11,7 @@ import link.socket.ampere.agents.definition.SparkBasedAgent
 import link.socket.ampere.agents.definition.code.CodeState
 import link.socket.ampere.agents.definition.product.ProductState
 import link.socket.ampere.agents.definition.qa.QualityState
+import link.socket.ampere.config.AgentConfig
 import link.socket.ampere.config.AmpereConfig
 import link.socket.ampere.config.ConfigConverter
 import link.socket.ampere.config.ConfigParser
@@ -92,7 +93,10 @@ fun main(args: Array<String>) {
     val issueTrackerProvider = GitHubCliProvider()
     val repository = runBlocking { RepositoryDetector.detectRepository() }
 
-    val agentFactory = AgentFactory(
+    // One factory per role: a `team` entry that names a model runs on it, with no floor to
+    // route it elsewhere, and its effort is on every call (AMPR-557). A role that names
+    // neither gets the `ai:` block's model, as every role did.
+    fun agentFactory(role: AgentConfig): AgentFactory = AgentFactory(
         scope = context.scope,
         ticketOrchestrator = environmentService.ticketOrchestrator,
         workspace = context.workspace,
@@ -100,7 +104,10 @@ fun main(args: Array<String>) {
         createEventApi = environmentService::createEventApi,
         issueTrackerProvider = issueTrackerProvider,
         repository = repository,
-        aiConfiguration = aiConfiguration,
+        aiConfiguration = config?.let { ConfigConverter.toRoleConfiguration(it.ai, role) } ?: aiConfiguration,
+        codeAgentMinimumRung = AgentFactory.DEFAULT_CODE_AGENT_RUNG.takeIf { role.model == null },
+        role = role.role,
+        execution = config?.let { ConfigConverter.toRoleExecution(it.ai, role) },
         llmProvider = context.llmProvider,
         // The CLI is a first-party tool talking to providers with the
         // operator's own keys, so it opts into the direct-provider call.
@@ -116,19 +123,19 @@ fun main(args: Array<String>) {
     )
 
     // Create agents based on team configuration (or defaults if no config)
-    val teamRoles = config?.team?.map { it.role } ?: listOf("engineer", "product-manager", "qa-tester")
+    val team = config?.team ?: listOf("engineer", "product-manager", "qa-tester").map { AgentConfig(role = it) }
 
-    val codeAgent: SparkBasedAgent<CodeState>? = if (teamRoles.any { it == "engineer" || it == "code" }) {
-        agentFactory.create<SparkBasedAgent<CodeState>>(AgentType.CODE).also { it.initialize(context.scope) }
-    } else null
+    val codeAgent: SparkBasedAgent<CodeState>? = team.firstOrNull { it.role == "engineer" || it.role == "code" }?.let { role ->
+        agentFactory(role).create<SparkBasedAgent<CodeState>>(AgentType.CODE).also { it.initialize(context.scope) }
+    }
 
-    val productAgent: SparkBasedAgent<ProductState>? = if (teamRoles.any { it == "product-manager" || it == "product" }) {
-        agentFactory.create<SparkBasedAgent<ProductState>>(AgentType.PRODUCT).also { it.initialize(context.scope) }
-    } else null
+    val productAgent: SparkBasedAgent<ProductState>? = team.firstOrNull { it.role == "product-manager" || it.role == "product" }?.let { role ->
+        agentFactory(role).create<SparkBasedAgent<ProductState>>(AgentType.PRODUCT).also { it.initialize(context.scope) }
+    }
 
-    val qualityAgent: SparkBasedAgent<QualityState>? = if (teamRoles.any { it == "qa-tester" || it == "quality" }) {
-        agentFactory.create<SparkBasedAgent<QualityState>>(AgentType.QUALITY).also { it.initialize(context.scope) }
-    } else null
+    val qualityAgent: SparkBasedAgent<QualityState>? = team.firstOrNull { it.role == "qa-tester" || it.role == "quality" }?.let { role ->
+        agentFactory(role).create<SparkBasedAgent<QualityState>>(AgentType.QUALITY).also { it.initialize(context.scope) }
+    }
 
     // Initialize autonomous work loop for the code agent (if present in team
     // and a repository was detected for the issue tracker).

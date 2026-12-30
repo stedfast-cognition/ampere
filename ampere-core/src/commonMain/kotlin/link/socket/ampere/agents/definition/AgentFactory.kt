@@ -3,6 +3,11 @@ package link.socket.ampere.agents.definition
 import kotlinx.coroutines.CoroutineScope
 import link.socket.ampere.agents.config.AgentActionAutonomy
 import link.socket.ampere.agents.config.CognitiveConfig
+import link.socket.ampere.agents.definition.code.CodeState
+import link.socket.ampere.agents.definition.product.ProductState
+import link.socket.ampere.agents.definition.project.ProjectState
+import link.socket.ampere.agents.definition.qa.QualityState
+import link.socket.ampere.agents.domain.cognition.CognitiveAffinity
 import link.socket.ampere.agents.domain.cognition.Spark
 import link.socket.ampere.agents.domain.cognition.sparks.AmpereProjectSpark
 import link.socket.ampere.agents.domain.cognition.sparks.DefaultPhaseSparkLibrary
@@ -22,6 +27,7 @@ import link.socket.ampere.agents.domain.routing.capability.InMemoryModelDescript
 import link.socket.ampere.agents.domain.routing.capability.ModelDescriptorSource
 import link.socket.ampere.agents.domain.routing.routingEventSink
 import link.socket.ampere.agents.domain.state.AgentState
+import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.tickets.TicketOrchestrator
@@ -219,6 +225,16 @@ class AgentFactory(
      * unrecorded.
      */
     private val outcomeRepository: OutcomeMemoryRepository? = null,
+    /** The name of the role this factory's agents fill (AMPR-557). Read only with [execution]. */
+    private val role: String? = null,
+    /**
+     * What that role declares about how its calls run (AMPR-557). Every model call of every
+     * agent built here then carries the declared effort and is routed and recorded under
+     * [role]. It never picks the model: resolve a named one into [aiConfiguration], and pass
+     * `codeAgentMinimumRung = null` with it, or the CODE agent routes cheapest-capable
+     * instead. Null, the default, leaves the agents' calls as they were.
+     */
+    private val execution: ExecutionAssignment? = null,
 ) {
     private val toolWriteCodeFile: Tool<ExecutionContext.Code.WriteCode> =
         toolWriteCodeFileOverride ?: ToolWriteCodeFile(AgentActionAutonomy.ASK_BEFORE_ACTION)
@@ -401,109 +417,88 @@ class AgentFactory(
     }
 
     private fun createAgent(agentType: AgentType): AutonomousAgent<out AgentState> = when (agentType) {
-        AgentType.CODE -> {
-            val agentId = generateUUID("SparkBasedAgent-Code")
-            val eventApi = createEventApi?.invoke(agentId)
-            val memoryService = createMemoryService(agentId, eventApi)
-            SparkBasedAgent.Code(
-                sparkRegistry = phaseSparkLibrary,
-                agentId = agentId,
-                aiConfiguration = effectiveAiConfiguration,
-                eventApi = eventApi,
-                memoryService = memoryService,
-                llmProvider = llmProvider,
-                observabilityScope = scope,
-                upstreamLlmClient = upstreamLlmClient,
-                upstreamDecisionClient = upstreamDecisionClient,
-                // AMPR-219: the CODE path is the one activated production agent.
-                // Only this branch wires the relay + rung floor; PRODUCT,
-                // PROJECT, and QUALITY keep the dormant (null relay) behavior.
-                cognitiveRelay = effectiveCognitiveRelay,
-                minimumRung = codeAgentMinimumRung,
-                userGrantProvider = userGrantProvider,
-                workspace = workspace,
-                cognitiveConfig = cognitiveConfig,
-                executor = executor,
-                outcomeRepository = outcomeRepository,
-                tools = buildSet {
-                    add(toolWriteCodeFile)
-                    add(ToolReadCodeFile(AgentActionAutonomy.FULLY_AUTONOMOUS))
-                    add(ToolCreateBranch())
-                    add(ToolStageFiles())
-                    add(ToolCommit())
-                    add(ToolPush())
-                    add(ToolCreatePullRequest())
-                    add(ToolGitStatus())
-                    addAll(additionalTools)
-                },
-            )
-        }
-        AgentType.PRODUCT -> {
-            val agentId = generateUUID("SparkBasedAgent-Product")
-            val eventApi = createEventApi?.invoke(agentId)
-            val memoryService = createMemoryService(agentId, eventApi)
-            SparkBasedAgent.Product(
-                sparkRegistry = phaseSparkLibrary,
-                agentId = agentId,
-                aiConfiguration = effectiveAiConfiguration,
-                eventApi = eventApi,
-                memoryService = memoryService,
-                llmProvider = llmProvider,
-                observabilityScope = scope,
-                upstreamLlmClient = upstreamLlmClient,
-                upstreamDecisionClient = upstreamDecisionClient,
-                userGrantProvider = userGrantProvider,
-                workspace = workspace,
-                cognitiveConfig = cognitiveConfig,
-                executor = executor,
-                outcomeRepository = outcomeRepository,
-                tools = additionalTools,
-            )
-        }
-        AgentType.PROJECT -> {
-            val agentId = generateUUID("SparkBasedAgent-Project")
-            val eventApi = createEventApi?.invoke(agentId)
-            val memoryService = createMemoryService(agentId, eventApi)
-            SparkBasedAgent.Project(
-                sparkRegistry = phaseSparkLibrary,
-                agentId = agentId,
-                aiConfiguration = effectiveAiConfiguration,
-                eventApi = eventApi,
-                memoryService = memoryService,
-                llmProvider = llmProvider,
-                observabilityScope = scope,
-                upstreamLlmClient = upstreamLlmClient,
-                upstreamDecisionClient = upstreamDecisionClient,
-                userGrantProvider = userGrantProvider,
-                workspace = workspace,
-                cognitiveConfig = cognitiveConfig,
-                executor = executor,
-                outcomeRepository = outcomeRepository,
-                tools = setOfNotNull(toolCreateIssues, toolAskHuman) + additionalTools,
-            )
-        }
-        AgentType.QUALITY -> {
-            val agentId = generateUUID("SparkBasedAgent-Quality")
-            val eventApi = createEventApi?.invoke(agentId)
-            val memoryService = createMemoryService(agentId, eventApi)
-            SparkBasedAgent.Quality(
-                sparkRegistry = phaseSparkLibrary,
-                agentId = agentId,
-                aiConfiguration = effectiveAiConfiguration,
-                eventApi = eventApi,
-                memoryService = memoryService,
-                llmProvider = llmProvider,
-                observabilityScope = scope,
-                upstreamLlmClient = upstreamLlmClient,
-                upstreamDecisionClient = upstreamDecisionClient,
-                userGrantProvider = userGrantProvider,
-                workspace = workspace,
-                cognitiveConfig = cognitiveConfig,
-                executor = executor,
-                outcomeRepository = outcomeRepository,
-                tools = additionalTools,
-            )
-        }
+        AgentType.CODE -> buildAgent(
+            name = "Code",
+            affinity = CognitiveAffinity.ANALYTICAL,
+            initialState = CodeState.blank,
+            roleSparkId = SparkBasedAgent.ROLE_CODE_SPARK_ID,
+            tools = buildSet {
+                add(toolWriteCodeFile)
+                add(ToolReadCodeFile(AgentActionAutonomy.FULLY_AUTONOMOUS))
+                add(ToolCreateBranch())
+                add(ToolStageFiles())
+                add(ToolCommit())
+                add(ToolPush())
+                add(ToolCreatePullRequest())
+                add(ToolGitStatus())
+            },
+            // AMPR-219: the CODE path is the one activated production agent.
+            // Only this branch wires the relay + rung floor; PRODUCT,
+            // PROJECT, and QUALITY keep the dormant (null relay) behavior.
+            relay = effectiveCognitiveRelay,
+            minimumRung = codeAgentMinimumRung,
+        )
+        AgentType.PRODUCT -> buildAgent(
+            name = "Product",
+            affinity = CognitiveAffinity.INTEGRATIVE,
+            initialState = ProductState.blank,
+            roleSparkId = SparkBasedAgent.ROLE_PLANNING_SPARK_ID,
+        )
+        AgentType.PROJECT -> buildAgent(
+            name = "Project",
+            affinity = CognitiveAffinity.INTEGRATIVE,
+            initialState = ProjectState.blank,
+            roleSparkId = SparkBasedAgent.ROLE_PLANNING_SPARK_ID,
+            tools = setOfNotNull(toolCreateIssues, toolAskHuman),
+        )
+        AgentType.QUALITY -> buildAgent(
+            name = "Quality",
+            affinity = CognitiveAffinity.ANALYTICAL,
+            initialState = QualityState.blank,
+            roleSparkId = SparkBasedAgent.ROLE_CODE_SPARK_ID,
+        )
+    }
+
+    /**
+     * One agent of this factory with its role spark stacked. The same agent the
+     * `SparkBasedAgent.Code` / `Product` / `Project` / `Quality` functions build, built here
+     * because those take no seat, and a role's declared [execution] reaches its calls as one
+     * (AMPR-557).
+     */
+    private fun <S : AgentState> buildAgent(
+        name: String,
+        affinity: CognitiveAffinity,
+        initialState: S,
+        roleSparkId: String,
+        tools: Set<Tool<*>> = emptySet(),
+        relay: CognitiveRelay? = null,
+        minimumRung: CapabilityRung? = null,
+    ): SparkBasedAgent<S> {
+        val agentId = generateUUID("SparkBasedAgent-$name")
+        val eventApi = createEventApi?.invoke(agentId)
+        val agent = SparkBasedAgent(
+            agentId = agentId,
+            cognitiveAffinity = affinity,
+            initialState = initialState,
+            _additionalTools = tools + additionalTools,
+            _eventApi = eventApi,
+            _memoryService = createMemoryService(agentId, eventApi),
+            _aiConfiguration = effectiveAiConfiguration,
+            _llmProvider = llmProvider,
+            _upstreamLlmClient = upstreamLlmClient,
+            _upstreamDecisionClient = upstreamDecisionClient,
+            _observabilityScope = scope,
+            _cognitiveRelay = relay,
+            _minimumRung = minimumRung,
+            _userGrantProvider = userGrantProvider,
+            _workspace = workspace,
+            _cognitiveConfig = cognitiveConfig,
+            _executor = executor,
+            _outcomeRepository = outcomeRepository,
+            _seat = declaredSeat(role, execution),
+        )
+        applySpark(agent, requireRoleSpark(roleSparkId))
+        return agent
     }
 
     /**
@@ -519,12 +514,9 @@ class AgentFactory(
         applySpark(agent, effectiveProjectSpark)
 
         // Apply appropriate role spark based on agent type.
-        // Note: the `SparkBasedAgent.<Role>(...)` factories each apply
-        // their own role spark at construction time, so the branches here
-        // only layer additional sparks on top of what the factory already
-        // stacked. The CODE branch adds a language spark; the PRODUCT,
-        // PROJECT, and QUALITY branches add nothing further (their role
-        // sparks are already applied by their respective factories).
+        // Note: [buildAgent] applies the role spark at construction time, so
+        // the branches here only layer additional sparks on top of it. The
+        // CODE branch adds a language spark; the others add nothing further.
         when (agentType) {
             AgentType.CODE -> {
                 applySpark(agent, requireLanguageSpark(LanguageSparkIds.KOTLIN))
@@ -540,6 +532,10 @@ class AgentFactory(
     private fun applySpark(agent: AutonomousAgent<*>, spark: Spark) {
         (agent as AutonomousAgent<AgentState>).spark<AutonomousAgent<AgentState>>(spark)
     }
+
+    private fun requireRoleSpark(id: String): Spark =
+        phaseSparkLibrary.roleSparkById(id)
+            ?: error("Bundled role spark '$id' is missing from DefaultPhaseSparkLibrary")
 
     private fun requireLanguageSpark(id: String): Spark =
         phaseSparkLibrary.languageSparkById(id)

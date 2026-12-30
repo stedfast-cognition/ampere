@@ -20,6 +20,9 @@ import link.socket.ampere.agents.domain.cognition.sparks.SparkRegistry
 import link.socket.ampere.agents.domain.knowledge.KnowledgeRepository
 import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepository
 import link.socket.ampere.agents.domain.routing.CognitiveRelay
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
+import link.socket.ampere.agents.domain.routing.capability.InMemoryModelDescriptorRegistry
+import link.socket.ampere.agents.domain.routing.capability.ModelDescriptor
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.events.api.AgentEventApi
 import link.socket.ampere.agents.events.utils.ConsoleEventLogger
@@ -103,8 +106,9 @@ data class GoalNode(
  *   with `injectPhaseSparks = false` each agent's prompts are byte-for-byte what they are with
  *   phases off. A caller that passes a configuration of its own gets exactly that one, phase
  *   switches included. `AMPERE_PHASE_SPARKS=true` still forces guidance on, as it does everywhere.
- * @param aiConfiguration The model every agent this run spawns calls (AMPR-551), unless a relay
- *   routes the call elsewhere. Null leaves them on the library's default configuration.
+ * @param aiConfiguration The model every agent this run spawns calls (AMPR-551), unless its role
+ *   names one of its own ([ArcAgentConfig.execution], AMPR-557) or a relay routes the call
+ *   elsewhere. Null leaves them on the library's default configuration.
  */
 class ChargePhase(
     private val arcConfig: ArcConfig,
@@ -150,30 +154,17 @@ class ChargePhase(
             "ChargePhase produced invalid project context. Sources=${projectContext.sources.map { it.path }}"
         }
 
+        val spawner = agentSpawner()
+        // AMPR-557: before the goal tree, so a run that cannot start forms no goal.
+        spawner.resolveModels(arcConfig)
+
         val builtTree = GoalTreeBuilder().build(userGoal)
         require(isValidGoalTree(builtTree)) {
             "ChargePhase produced invalid goal tree for goal: $userGoal"
         }
         val goalTree = persistGoalTree(builtTree)
 
-        val agents = ArcAgentSpawner(
-            agentFactory = SparkAgentFactory(
-                scope = agentScope,
-                // AMPR-300: every agent this run spawns is confined to the project directory
-                // the runtime was created with — never a shared default or the process CWD.
-                workspace = ExecutionWorkspace(baseDirectory = projectDir.toString()),
-                cognitiveRelay = cognitiveRelay,
-                executor = executor,
-                upstreamLlmClient = upstreamLlmClient,
-                upstreamDecisionClient = upstreamDecisionClient,
-                runId = runId,
-                createEventApi = eventApiFactory,
-                knowledgeRepository = knowledgeRepository,
-                outcomeRepository = outcomeRepository,
-                defaultAiConfiguration = aiConfiguration,
-                cognitiveConfig = cognitiveConfig,
-            ),
-        ).spawn(arcConfig, projectContext)
+        val agents = spawner.spawn(arcConfig, projectContext)
 
         return ChargeResult(
             projectContext = projectContext,
@@ -181,6 +172,25 @@ class ChargePhase(
             agents = agents,
         )
     }
+
+    private fun agentSpawner() = ArcAgentSpawner(
+        agentFactory = SparkAgentFactory(
+            scope = agentScope,
+            // AMPR-300: every agent this run spawns is confined to the project directory
+            // the runtime was created with — never a shared default or the process CWD.
+            workspace = ExecutionWorkspace(baseDirectory = projectDir.toString()),
+            cognitiveRelay = cognitiveRelay,
+            executor = executor,
+            upstreamLlmClient = upstreamLlmClient,
+            upstreamDecisionClient = upstreamDecisionClient,
+            runId = runId,
+            createEventApi = eventApiFactory,
+            knowledgeRepository = knowledgeRepository,
+            outcomeRepository = outcomeRepository,
+            defaultAiConfiguration = aiConfiguration,
+            cognitiveConfig = cognitiveConfig,
+        ),
+    )
 
     /**
      * Put [tree] on the Goal branch under this run and return what the branch holds (AMPR-419).
@@ -400,11 +410,45 @@ internal class GoalTreeBuilder {
 internal class ArcAgentSpawner(
     private val agentFactory: SparkAgentFactory,
     private val sparkRegistry: SparkRegistry = DefaultSparkCatalog.registry,
+    /** The ratings a named model's floor is checked against (AMPR-557). */
+    private val modelDescriptors: List<ModelDescriptor> =
+        InMemoryModelDescriptorRegistry.defaultModelDescriptors(),
 ) {
+    /**
+     * The model each of [arcConfig]'s roles names, in role order, null for a role that names
+     * none (AMPR-557). Throws an [IllegalArgumentException] naming the role when a name is
+     * unknown, or its model is unrated or below the floor in force.
+     */
+    fun resolveModels(arcConfig: ArcConfig): List<AIConfiguration?> =
+        arcConfig.agents.map { agentConfig ->
+            agentConfig.execution?.model?.let { name ->
+                resolveModel(agentConfig.role, name, arcConfig.minimumRungFor(agentConfig))
+            }
+        }
+
+    private fun resolveModel(role: String, name: String, floor: CapabilityRung?): AIConfiguration {
+        val configuration = requireNotNull(bundledModelConfiguration(name)) {
+            "Arc role '$role' names model '$name', which is not a bundled model. " +
+                "Use a model's wire name, such as 'claude-opus-5-6'."
+        }
+        if (floor != null) {
+            val rung = requireNotNull(modelDescriptors.firstOrNull { it.modelName == name }?.rung) {
+                "Arc role '$role' names model '$name', which has no capability rung, so it cannot " +
+                    "meet the role's floor of rung ${floor.ordinal}."
+            }
+            require(rung >= floor) {
+                "Arc role '$role' names model '$name' at rung ${rung.ordinal}, below the role's " +
+                    "floor of rung ${floor.ordinal}."
+            }
+        }
+        return configuration
+    }
+
     fun spawn(arcConfig: ArcConfig, projectContext: ProjectContext): List<SparkBasedAgent<CodeState>> {
         val projectSpark = projectContext.toProjectSpark()
+        val models = resolveModels(arcConfig)
 
-        return arcConfig.agents.map { agentConfig ->
+        return arcConfig.agents.zip(models) { agentConfig, model ->
             val roleProfile = RoleSparkResolver.resolve(agentConfig.role)
             val roleSpark = sparkRegistry.roleSparkById(roleProfile.sparkId)
                 ?: error("Missing bundled role spark '${roleProfile.sparkId}' for role '${agentConfig.role}'")
@@ -415,7 +459,12 @@ internal class ArcAgentSpawner(
                 affinity = roleProfile.affinity,
                 // AMPR-232: the step's floor, raised by the Arc-wide one if it is
                 // stricter. Null leaves the step unconstrained, as before.
-                minimumRung = arcConfig.minimumRungFor(agentConfig),
+                // AMPR-557: a named model was checked against it above, and a floor on the
+                // agent would route its calls cheapest-capable instead of to that model.
+                minimumRung = if (model == null) arcConfig.minimumRungFor(agentConfig) else null,
+                aiConfiguration = model,
+                role = agentConfig.role,
+                execution = agentConfig.execution,
             )
 
             agent.spark<SparkBasedAgent<CodeState>>(projectSpark)

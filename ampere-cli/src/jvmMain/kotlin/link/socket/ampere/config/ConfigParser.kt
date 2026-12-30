@@ -9,7 +9,8 @@ import kotlinx.coroutines.runBlocking
  * Parser for Ampere YAML configuration files.
  *
  * A key either means something or fails the load by name (AMPR-558): an unknown key, an
- * `apiKey`, and a `model-overrides:` section that cannot be applied are all refused.
+ * `apiKey`, a `model-overrides:` section that cannot be applied, and a `team` role's `model`
+ * or `effort` that names nothing (AMPR-557) are all refused.
  *
  * Example usage:
  * ```kotlin
@@ -55,7 +56,20 @@ object ConfigParser {
     fun parse(content: String): AmpereConfig {
         val config = yaml.decodeFromString(AmpereConfig.serializer(), content)
         require(!config.ai.hasApiKey()) { API_KEY_REFUSED }
+        config.team.forEach { agent -> requireRoleModel(config.ai, agent) }
         return config
+    }
+
+    /** Converts the role's model the way the CLI will, so what passes here can be honoured. */
+    private fun requireRoleModel(ai: AIProviderConfig, agent: AgentConfig) {
+        try {
+            ConfigConverter.toRoleConfiguration(ai, agent)
+        } catch (e: IllegalArgumentException) {
+            throw IllegalArgumentException(
+                "Role '${agent.role}' cannot run on model '${agent.model}': ${e.message}",
+                e,
+            )
+        }
     }
 
     private fun AIProviderConfig.hasApiKey(): Boolean = apiKey != null || backups.any { it.hasApiKey() }
