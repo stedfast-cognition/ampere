@@ -8,6 +8,7 @@ import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.domain.reasoning.Plan
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.llm.UpstreamRefusal
+import link.socket.ampere.probe.ProbeReport
 import link.socket.ampere.roster.RoleId
 import link.socket.ampere.trace.RunUsage
 
@@ -197,7 +198,8 @@ data class RunResult(
      * success or failure for one that did not. For a [RunStatus.Held] run it is the
      * [ExecutionOutcome.Held][link.socket.ampere.agents.domain.outcome.ExecutionOutcome.Held]
      * of the step that held, with that step's reason and reference — and LEARN records
-     * nothing.
+     * nothing. For a run whose steps succeeded and that [violations] convicted it is a stated
+     * failure naming them (AMPR-548).
      */
     val outcome: Outcome = Outcome.blank,
     /**
@@ -229,6 +231,16 @@ data class RunResult(
      * [LearnPolicy.ModelBacked] spends more after it; [HostedRun.usage] reads the record again.
      */
     val usage: RunUsage? = null,
+    /**
+     * What the verifier seat's probes still found wrong when the run ended (AMPR-548): the
+     * `Violated` reports of their latest evaluation, in probe order. Always empty under
+     * [VerdictPolicy.Record], the default. Under [VerdictPolicy.Correct] a run with any here
+     * is never [RunStatus.Succeeded].
+     *
+     * A run that ended part-way through a cycle (held, stopped or refused) was last evaluated
+     * before that cycle's PLAN, so what is here describes the run as it stood then.
+     */
+    val violations: List<ProbeReport> = emptyList(),
 )
 
 /**
@@ -242,7 +254,8 @@ data class RunResult(
  *
  * When more than one applies, the first of these wins: cancelled ([Failed]), stopped by
  * the gate ([Stopped]), any step held ([Held]), no step failed ([Succeeded]), some step
- * succeeded beside the failures ([Partial]), otherwise [Failed].
+ * succeeded beside the failures ([Partial]), otherwise [Failed]. Under
+ * [VerdictPolicy.Correct] a probe left `Violated` counts as a failure here (AMPR-548).
  *
  * LEARN reads this. The run's outcome is recorded for every status but [Held]; Knowledge
  * is stored only for [Succeeded].
@@ -253,15 +266,19 @@ data class RunResult(
 @AmpereStableApi
 enum class RunStatus {
 
-    /** No step failed. Includes a run whose planner had nothing for it to do. */
+    /**
+     * No step failed, and under [VerdictPolicy.Correct] no probe was left `Violated`. Includes
+     * a run whose planner had nothing for it to do.
+     */
     Succeeded,
 
     /**
      * At least one step failed and none succeeded — every step was a failure or was
      * skipped because one it depended on failed — or the run was cancelled. A run whose
      * plan was cut to nothing under [RunPolicy.maxStepsPerCycle] (every step named a tool
-     * no seat has, AMPR-452) or whose PLAN the transport refused (AMPR-520) is failed too,
-     * unless an earlier cycle's step succeeded.
+     * no seat has, AMPR-452), whose PLAN the transport refused (AMPR-520), or that a probe
+     * convicted under [VerdictPolicy.Correct] (AMPR-548) is failed too, unless a step of it
+     * succeeded.
      */
     Failed,
 
@@ -297,7 +314,8 @@ enum class RunStatus {
      * need it still ran; this is the run that did part of its work. Across cycles it is
      * the whole run that counts: a first cycle that failed and a second that succeeded
      * is partial, and so is a run with earlier successes whose later plan was cut to
-     * nothing (AMPR-452). Its outcome is recorded and no Knowledge is stored — what was learned
+     * nothing (AMPR-452), or that a probe convicted under [VerdictPolicy.Correct], even with
+     * no step failed (AMPR-548). Its outcome is recorded and no Knowledge is stored — what was learned
      * is a claim about work that finished — and its task ends failed.
      */
     Partial,

@@ -243,6 +243,9 @@ class AgentReasoning private constructor(
      *   Forwarded to [PlanGenerator.generate] unchanged: a hosted run passes true under
      *   `StepResults.Dependencies`. False — the default, and what every other caller passes —
      *   leaves the prompt byte-identical.
+     * @param corrections what the run's verifier found wrong, one failed check per line, or
+     *   null (AMPR-548). Forwarded to [PlanGenerator.generate] unchanged: a hosted run passes
+     *   it under `VerdictPolicy.Correct`. Null, the default, renders nothing.
      */
     suspend fun generatePlan(
         task: Task,
@@ -255,6 +258,7 @@ class AgentReasoning private constructor(
         observed: String? = null,
         recallInActivePrompt: Boolean = false,
         namesDependencies: Boolean = false,
+        corrections: String? = null,
     ): Plan {
         // Use mock response if available
         mockResponses?.planGenerator?.let { generator ->
@@ -276,6 +280,7 @@ class AgentReasoning private constructor(
             observed = observed,
             recallInActivePrompt = recallInActivePrompt,
             namesDependencies = namesDependencies,
+            corrections = corrections,
         ) ?: throw IllegalStateException("No plan generator configured")
     }
 

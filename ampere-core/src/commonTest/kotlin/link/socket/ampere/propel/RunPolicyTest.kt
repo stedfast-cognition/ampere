@@ -53,6 +53,15 @@ class RunPolicyTest {
     }
 
     @Test
+    fun `the default policy records verdicts and a result carries no violations`() {
+        assertEquals(VerdictPolicy.Record, RunPolicy().verdicts)
+        assertEquals(
+            emptyList(),
+            RunResult(runId = "run-1", status = RunStatus.Succeeded, cyclesUsed = 1).violations,
+        )
+    }
+
+    @Test
     fun `the run policy still refuses what it refused before`() {
         assertFailsWith<IllegalArgumentException> { RunPolicy(cycles = 0) }
         assertFailsWith<IllegalArgumentException> { RunPolicy(judgmentResultClip = 0) }

@@ -43,6 +43,7 @@ import link.socket.ampere.agents.events.utils.generateUUID
 import link.socket.ampere.agents.execution.describeResult
 import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.agents.execution.tools.Tool
+import link.socket.ampere.agents.execution.truncateForPrompt
 import link.socket.ampere.api.AmpereExperimentalApi
 import link.socket.ampere.api.service.FieldService
 import link.socket.ampere.domain.arc.GoalNode
@@ -60,6 +61,7 @@ import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.decide.Judgment
 import link.socket.ampere.llm.decide.Question
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.probe.ProbeReport
 import link.socket.ampere.probe.ProbeSuite
 import link.socket.ampere.probe.Verdict
 import link.socket.ampere.roster.RoleId
@@ -157,7 +159,7 @@ import link.socket.ampere.util.logWith
  * handed what moved as the "Observed since the last cycle" block — the first thing OBSERVE has
  * ever handed PLAN. Phase order is fixed: re-entry chooses where a cycle starts, never the order
  * it runs in. What PERCEIVE and RECALL last produced is held in a [PhaseCell] each, in memory.
- * No verdict ends a run, re-plans past the planner's empty answer or touches [currentStatus];
+ * No receptor verdict ends a run, re-plans past the planner's empty answer or touches [currentStatus];
  * a run whose quota tripped does not re-perceive; a held, stopped, declined or cancelled run
  * never re-enters.
  *
@@ -169,6 +171,11 @@ import link.socket.ampere.util.logWith
  * came back with is the one thing read, against the consumer's `keepAbove`; a missing or
  * unmeasured one stores nothing. What a cycle stored is kept whatever the run's later end, and
  * the LEARN at [close] is untouched: one outcome row, Knowledge for a `Succeeded` run only.
+ *
+ * Under [VerdictPolicy.Correct] (AMPR-548) the verifier seat's own probes act as well: a
+ * `Violated` report reaches the PLAN that follows it ([corrections]), the probes are evaluated
+ * once more after a cycle that reached the cap ([observeAtCap]), and [currentStatus] does not
+ * answer `Succeeded` while the latest evaluation holds one ([violations]).
  *
  * The run's [workspace] (AMPR-496) is already on every seat — each was built pinned to it, so
  * every step request carries it — and is kept here only so a run that holds records it, and a
@@ -405,6 +412,13 @@ internal class RosterHostedRun(
      * be read — is the same every cycle, and the snapshot's own failure is already logged.
      */
     private var driftUnavailableLogged: Boolean = false
+
+    /**
+     * What the verifier's latest evaluation found `Violated` (AMPR-548), in probe order. Kept
+     * under [VerdictPolicy.Correct] alone, so everything that reads it is inert by default.
+     * Replaced by each evaluation: a violation a later cycle put right is gone from here.
+     */
+    private var violations: List<ProbeReport> = emptyList()
 
     override val plan: Plan
         get() = gatedPlan
@@ -719,15 +733,7 @@ internal class RosterHostedRun(
      */
     private suspend fun observe(cycle: Int) {
         host.phases.withPhase(CognitivePhase.OBSERVE, runId, cycle) {
-            verifierSuite()?.evaluate(
-                subjectId = runId,
-                subject = RunObservation(
-                    runId = runId,
-                    goal = goal,
-                    cycle = cycle,
-                    priorResults = results.toList(),
-                ),
-            )
+            evaluateProbes(cycle)
 
             // A transport that can answer locally is asked whether it can right now, so
             // the answer is part of the phase that observes rather than a surprise inside
@@ -736,6 +742,54 @@ internal class RosterHostedRun(
                 ?.probeLocalCapacity()
         }
     }
+
+    /**
+     * Evaluates the verifier's probes over the run as it stands. The verdicts are published
+     * either way; under [VerdictPolicy.Correct] the `Violated` ones become [violations]
+     * (AMPR-548), and under [VerdictPolicy.Record] the reports are dropped here.
+     */
+    private suspend fun evaluateProbes(cycle: Int) {
+        val reports = verifierSuite()?.evaluate(
+            subjectId = runId,
+            subject = RunObservation(
+                runId = runId,
+                goal = goal,
+                cycle = cycle,
+                priorResults = results.toList(),
+            ),
+        ) ?: return
+        if (policy.verdicts == VerdictPolicy.Correct) {
+            violations = reports.filter { it.verdict is Verdict.Violated }
+        }
+    }
+
+    /**
+     * The probes once more, after an executed cycle that reached the cap (AMPR-548): no later
+     * OBSERVE would look at what that cycle did. Under [VerdictPolicy.Record] nothing runs and
+     * no phase is entered.
+     *
+     * The bracket carries the cycle just executed, as [assess]'s does. The observation carries
+     * the next number, because [RunObservation.cycle] promises a probe that 1 means nothing has
+     * run, and a probe that passes everything on cycle 1 would clear a one-cycle run unchecked.
+     *
+     * A cancellation is held in [cancellation], as [evaluateReceptor] holds one. A probe that
+     * throws propagates, as it does from [observe].
+     */
+    private suspend fun observeAtCap() {
+        if (policy.verdicts != VerdictPolicy.Correct) return
+        try {
+            host.phases.withPhase(CognitivePhase.OBSERVE, runId, cyclesUsed) {
+                evaluateProbes(cycle = cyclesUsed + 1)
+            }
+        } catch (e: CancellationException) {
+            cancellation = e
+        }
+    }
+
+    /** [violations] as text, one check per entry with its reason clipped, or null when there are none. */
+    private fun corrections(): String? = violations
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("\n") { "${it.probeId.value}: ${it.verdict.reason.orEmpty().truncateForPrompt()}" }
 
     /**
      * The verifier seat's probes as a suite, or null when the roster names no verifier
@@ -789,13 +843,18 @@ internal class RosterHostedRun(
      * [observed] — what moved in the Field since the last PERCEIVE, rendered — which it puts
      * after the work already done as the "Observed since the last cycle" block. Null, which
      * is every other cycle, renders nothing. A re-plan under the cap is handed the same text.
+     *
+     * Under [VerdictPolicy.Correct] it is handed what the OBSERVE just before it found
+     * `Violated` too (AMPR-548), on any cycle. A probe's reason can quote tool output, so
+     * showing one raises [readExternalContent].
      */
     private suspend fun planCycle(observed: String? = null) {
         val cycle = cyclesUsed + 1
         host.phases.withPhase(CognitivePhase.PLAN, runId, cycle) {
             aboutToShow(results)
-            if (observed != null) shownExternal = true
-            val bounded = withinBounds(generatePlan(cycle, ideas, observed), cycle, observed)
+            val corrections = corrections()
+            if (observed != null || corrections != null) shownExternal = true
+            val bounded = withinBounds(generatePlan(cycle, ideas, observed, corrections), cycle, observed, corrections)
             val generated = bounded.plan
             host.agent.rememberNewPlan(generated)
             heldCycleHead = emptyList()
@@ -857,7 +916,12 @@ internal class RosterHostedRun(
      * (AMPR-536), unless the goal is a [Task.CodeChange]: the steps of such a plan have
      * nowhere to keep the answer, and [resultsFor] hands them everything.
      */
-    private suspend fun generatePlan(cycle: Int, ideas: List<Idea>, observed: String?): Plan =
+    private suspend fun generatePlan(
+        cycle: Int,
+        ideas: List<Idea>,
+        observed: String?,
+        corrections: String?,
+    ): Plan =
         host.agent.reasoningUnit.generatePlan(
             task = goal,
             ideas = ideas,
@@ -869,6 +933,7 @@ internal class RosterHostedRun(
             observed = observed,
             recallInActivePrompt = host.agent.recalledContext != null,
             namesDependencies = policy.stepResults == StepResults.Dependencies && goal !is Task.CodeChange,
+            corrections = corrections,
         )
 
     /**
@@ -893,11 +958,16 @@ internal class RosterHostedRun(
      * would fail `executePlanStep` as "not in the agent's effective tool set". A step
      * naming no tool is a reasoning step and is never unknown.
      */
-    private suspend fun withinBounds(generated: Plan, cycle: Int, observed: String?): BoundedPlan {
+    private suspend fun withinBounds(
+        generated: Plan,
+        cycle: Int,
+        observed: String?,
+        corrections: String?,
+    ): BoundedPlan {
         val cap = policy.maxStepsPerCycle ?: return BoundedPlan(generated)
         val first = boundsBrokenBy(generated, cap) ?: return BoundedPlan(generated)
 
-        val replanned = generatePlan(cycle, ideas + first.asCorrection(), observed)
+        val replanned = generatePlan(cycle, ideas + first.asCorrection(), observed, corrections)
         val second = boundsBrokenBy(replanned, cap) ?: return BoundedPlan(replanned)
 
         val known = replanned.tasks.filter(::namesKnownTool)
@@ -957,7 +1027,8 @@ internal class RosterHostedRun(
             // held step was the plan's last, so the cycle is folded and asked about, and it
             // is not read as a planner with nothing left to ask for.
             val finishingHeldCycle = resumePoint != null
-            if (stoppedAt == null && (gatedPlan.tasks.isNotEmpty() || finishingHeldCycle)) {
+            val executes = stoppedAt == null && (gatedPlan.tasks.isNotEmpty() || finishingHeldCycle)
+            if (executes) {
                 runCycle(gatedPlan)
                 // The Arc's completion question, asked of this cycle's outcome and
                 // recorded. Nothing below reads the answer.
@@ -986,6 +1057,7 @@ internal class RosterHostedRun(
             if (cancellation != null || stoppedAt != null || heldAt != null || declined != null) break
             // The next PLAN is a model call, and would be refused as this one was (AMPR-520).
             if (refusal != null) break
+            if (executes && cyclesUsed >= policy.cycles) observeAtCap()
             // The cap and the planner are the two ways a run ends: whichever comes
             // first. An empty plan means the host had nothing left to ask for.
             if (cyclesUsed >= policy.cycles || (gatedPlan.tasks.isEmpty() && !finishingHeldCycle)) break
@@ -1009,6 +1081,7 @@ internal class RosterHostedRun(
             resumable = status == RunStatus.Held && record(),
             refusal = refusal,
             usage = usageOrNull(),
+            violations = violations,
         )
         settled = result
         cancellation?.let { throw it }
@@ -2153,7 +2226,7 @@ internal class RosterHostedRun(
      * nothing (AMPR-452) counts as a failure beside the steps: the run could not attempt
      * what its planner asked for, so it did not succeed, and did part of its work only if
      * an earlier cycle's step succeeded. A PLAN the transport refused (AMPR-520) counts the
-     * same way.
+     * same way, and so does a probe left `Violated` under [VerdictPolicy.Correct] (AMPR-548).
      */
     private fun currentStatus(): RunStatus = when {
         cancellation != null -> RunStatus.Failed
@@ -2161,8 +2234,10 @@ internal class RosterHostedRun(
         declined != null -> RunStatus.Failed
         stoppedAt != null -> RunStatus.Stopped
         heldAt != null -> RunStatus.Held
-        results.none { it is StepOutcome.Failure } && cutToNothing == null && refusal == null ->
-            RunStatus.Succeeded
+        results.none { it is StepOutcome.Failure } &&
+            cutToNothing == null &&
+            refusal == null &&
+            violations.isEmpty() -> RunStatus.Succeeded
         results.any { it is StepOutcome.Success || it is StepOutcome.PartialSuccess } -> RunStatus.Partial
         else -> RunStatus.Failed
     }
@@ -2182,6 +2257,11 @@ internal class RosterHostedRun(
      * A run whose last plan was cut to nothing (AMPR-452) is a stated failure naming the
      * cut, even after earlier cycles ran: that cut is why the run ended. So is one whose
      * last PLAN the transport refused (AMPR-520), carrying the refusal.
+     *
+     * A run whose steps succeeded and that a probe convicted (AMPR-548) is a stated failure
+     * naming what the probe found, so episodic memory does not file it as a success. One whose
+     * last cycle failed keeps that failure, and a stopped, held or declined run keeps its own
+     * reason: the verdict is not what ended it.
      */
     private fun executionOutcome(cancelled: Boolean): ExecutionOutcome {
         gatedPlan.refusedOutcome()?.takeUnless { cancelled }?.let { refused ->
@@ -2189,8 +2269,11 @@ internal class RosterHostedRun(
         }
 
         val cut = cutToNothing
+        val convicted = corrections()
+            ?.takeIf { stoppedAt == null && heldAt == null && declined == null }
         (lastPlanOutcome as? ExecutionOutcome)
             ?.takeIf { results.isNotEmpty() && !cancelled && cut == null }
+            ?.takeUnless { convicted != null && it is Outcome.Success }
             ?.let { return it }
 
         val now = Clock.System.now()
@@ -2199,9 +2282,10 @@ internal class RosterHostedRun(
             cancelled -> "Run cancelled after ${results.size} step(s)"
             stopped != null -> stopped.reason
             cut != null -> "Cycle ${cut.cycle}'s plan was cut to nothing: ${cut.reasons.joinToString("; ")}"
+            convicted != null -> "The verifier's checks failed: $convicted"
             else -> "The planner returned no steps"
         }
-        return if (cancelled || cut != null) {
+        return if (cancelled || cut != null || convicted != null) {
             ExecutionOutcome.NoChanges.Failure(
                 executorId = HOSTED_RUN_EXECUTOR_ID,
                 ticketId = runId,

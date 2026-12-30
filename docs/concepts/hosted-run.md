@@ -29,7 +29,8 @@ reports it is waiting on a person ends the run where it stands (AMPR-425), and
 decided (AMPR-431); a step that fails skips only the steps that depend on it, and a run
 that did some of its work ends `Partial` (AMPR-450). Under an optional step cap, a plan that is too long or names a tool
 no seat has goes back to the planner once and is then cut, on the record, before the gate
-sees it (AMPR-452).
+sees it (AMPR-452). Under `VerdictPolicy.Correct`, what the verifier seat's probes find
+`Violated` corrects the next PLAN and keeps the run from ending `Succeeded` (AMPR-548).
 
 The vocabulary:
 
@@ -38,7 +39,7 @@ The vocabulary:
 | **roster** | A set of roles with one host (`roster/`: `Roster`, `RoleConfig`, `RoleId`). A value, serialisable, authored by the consumer. |
 | **seat** | A role filled by one agent for one run. A `HostedAgent` says who fills it. |
 | **host seat** | The role that plans. `Roster.host`. |
-| **verifier seat** | The optional role whose Probes run in OBSERVE. `Roster.verifier`. |
+| **verifier seat** | The optional role whose Probes run in OBSERVE, and act under `VerdictPolicy.Correct` (invariant 11). `Roster.verifier`. |
 
 The consumer supplies the roster, the seats, the goal, the tools and a policy. It
 never constructs an agent: the run builds one `SparkBasedAgent` per seat, with that
@@ -76,8 +77,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
    to (`CognitivePhaseEvent.cycle`, AMPR-487), stamped through
    `PhaseSparkManager.withPhase(phase, runId, cycle)` and held to the matching exit:
    `charge()`'s four at 1; a later cycle's PERCEIVE, RECALL, OBSERVE and PLAN at that cycle's
-   number; EXECUTE, each seat's step bracket inside it, the after-cycle OBSERVE and a cycle's
-   LEARN at the cycle just executed; a resumed run's RECALL and OBSERVE at the held cycle; and
+   number; EXECUTE, each seat's step bracket inside it, the after-cycle OBSERVE, the OBSERVE
+   `VerdictPolicy.Correct` adds at the cap (AMPR-548) and a cycle's LEARN at the cycle just executed; a resumed run's RECALL and OBSERVE at the held cycle; and
    the close-time LEARN at `RunResult.cyclesUsed`. A bracket outside a hosted run carries
    none, and a null cycle is not encoded. A step the host seat runs is EXECUTE nested in
    EXECUTE on one manager: two brackets, one `## Cognitive Phase: EXECUTE` section in the
@@ -133,7 +134,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     workspace required. A run that does change code names its checkout once, for the whole
     run (invariant 29).
 11. **A judgment asked by the run is recorded and, with one add-only exception, never
-    read** (AMPR-421, AMPR-481, AMPR-483). A cycle that executed may be asked whether the
+    read; a verifier's probe acts only when the policy says so, and only to convict**
+    (AMPR-421, AMPR-481, AMPR-483, AMPR-548). A cycle that executed may be asked whether the
     goal is met, the verifier seat may be asked its own declared questions, and the
     receptor's two questions — would a fresh perception read the world differently
     (`perception_drift`), did this cycle produce a lesson worth keeping
@@ -149,18 +151,31 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     published through the host's door as a `ProbeEvent.VerdictReached` beside the
     judgment's record. The loop reads that verdict and nothing else: `Violated` or
     `Undetermined` re-enters the next cycle at PERCEIVE instead of OBSERVE; `Holds` leaves
-    the run event-for-event as it is today. The direction is add-only — no verdict ends
+    the run event-for-event as it is today. The direction is add-only — no receptor verdict ends
     a run, re-plans past the planner's empty answer, feeds the Breaker, or touches
     `currentStatus()`, LEARN or `RunResult` — and the threshold is the consumer's,
     never a constant of Ampere's (AMPR-422 Q5; AMPR-482's report is a starting value).
-    The goal question and the verifier's stay record-only: J8 and J9 have no verdict,
+    The goal question and the verifier's questions stay record-only: J8 and J9 have no verdict,
     and the records exist so that AMPR-422 and the receptor bench can measure whether a
     model answers well enough for a verdict to be taken at all. `PerceiveCadence.WhenMoved`
     (AMPR-487, Miley's answer to AMPR-482's STOP) acts in the same direction with **no
     judgment at all**: the same `DriftReceptor`, built with no `moveAbove`, is `Violated`
     whenever the delta is non-empty and never calls `decide`; its verdict is published and
     read exactly as `WhenDrifted`'s, and the lesson question, when asked, goes in a request of
-    its own.
+    its own. The verifier seat's `probes` are not judgments the run asks, and
+    `RunPolicy.verdicts` says what their verdicts do (AMPR-548; Miley's answers of 2026-12-29
+    to AMPR-422 Q1 and Q2: a failed check may act, a passing one may not end a run). Under
+    `VerdictPolicy.Record`, the default, they are published and dropped. Under `Correct` a
+    `Verdict.Violated`, and no other value, acts twice. Each one from the OBSERVE before a PLAN
+    reaches that PLAN as the "Checks that failed" block (`correctionsSection`: the data block,
+    every line `[external]`, each reason clipped), which raises `readExternalContent`
+    (invariant 18) and adds no cycle, no PLAN call and no claim over the planner's empty answer
+    or the cap. And a run whose **latest** evaluation holds one does not end `Succeeded`
+    (invariant 16); those reports are `RunResult.violations`. The suite is evaluated once more
+    after an executed cycle that reached the cap, in an OBSERVE of its own, because no later
+    one would see what that cycle did; its `RunObservation.cycle` is the next number, so 1
+    still means nothing has run. A cycle that held, was stopped or was refused is not evaluated
+    after. `open` refuses `Correct` when no verifier seat declares a probe.
 12. **RECALL reads twice and reports once.** The host seat's own memory and every
     `RecallSource` the run was given, merged into one `KnowledgeRecalled` through the
     host's door (AMPR-394). Both halves reach *every* seat's active prompt as the
@@ -243,7 +258,10 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     `ModelBacked` call. Status precedence is cancelled (`Failed`) → declined at a hold
     (`Failed`, AMPR-431) → stopped by the gate
     (`Stopped`) → any step held (`Held`) → no step failed (`Succeeded`) → some step
-    succeeded beside the failures (`Partial`) → `Failed`; a hold outranks an earlier
+    succeeded beside the failures (`Partial`) → `Failed`. Under `VerdictPolicy.Correct` a
+    probe left `Violated` counts as a failure in that order (AMPR-548), so a run whose every
+    step succeeded can be `Partial`; its outcome is then a stated failure naming the checks, so
+    LEARN files no success for it; a hold outranks an earlier
     cycle's failure because it is why the run ended. The stop lives in `PlanExecutor`,
     so every walk of a plan obeys it; the run only declines to plan again. A run where
     no tool holds is unchanged, event for event.
@@ -357,7 +375,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     not decide, so a yes on the first of two cycles still runs the second. The answer is
     asked beside the record-only goal question of invariant 11, not instead of it. That
     question is a decision call and is opt-in; this one is deterministic and always
-    asked.
+    asked. `VerdictPolicy.Correct` (AMPR-548) does not change this: it reads the verifier's
+    probes, never this answer, so a run can be convicted while every answer here is yes.
 22. **A step runs with the arguments the gate approved, or not at all** (AMPR-454,
     row H25). The gate sees each step's `Task.Step.arguments`, and `argumentsHash`
     (`StepArguments.hash`, SHA-256 over canonical JSON — keys sorted at every depth)
@@ -721,7 +740,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
 | `HostedAgent` | Who fills a seat: id, role, sparks, charter (overrides the role's `instructions`, invariant 32), `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies), `outputBudgets: OutputBudgets` — the output caps of this seat's own PERCEIVE, PLAN, LEARN and reasoning-step calls, 500 / 1,000 / 1,000 / 4,000 by default (AMPR-546) |
 | `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`, `usage()` (what the run has cost so far; invariant 33). `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
-| `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17) |
+| `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17), `verdicts` (`VerdictPolicy`: `Record` by default; `Correct` lets a verifier's `Violated` act, invariant 11) |
 | `RunRule` | `rule: Rule`, `hardness: Hardness`, `origin: String` — one consumer rule every step of the run is admitted against (AMPR-512). `origin` (`"principal"`, `"group"`, an Arc id) is carried, never interpreted, and not on the record: `StepAdmitted` names the rule by `Breaker.ruleName`. `Breaker.canEvaluate(rule)` says which kinds `open` accepts |
 | `PhaseCadence` / `PerceiveCadence` / `RecallCadence` / `LearnCadence` | When PERCEIVE, RECALL and LEARN run again inside a run (AMPR-481, row N4; AMPR-483, rows N3–N5; AMPR-484, row N8). `PerceiveCadence { OncePerRun, Record, WhenDrifted(moveAbove), EveryCycle, WhenMoved }` and `LearnCadence { AtClose, Record, WhenLesson(keepAbove), EveryCycle }` are sealed so acting values arrive without a break; `RecallCadence { OncePerRun, WithPerceive }`. `Record` is one decision call per executed cycle on the host seat carrying up to two questions; nothing moves and `RunResult` is identical. `WhenDrifted(moveAbove)` — `moveAbove` strictly in (0, 1), no default — is the same one call, read by `DriftReceptor`, plus one PERCEIVE model call for every cycle whose verdict was not `Holds`; `PerceiveCadence.EveryCycle` is one PERCEIVE per executed cycle with no judge; `PerceiveCadence.WhenMoved` — the recommended first acting value (AMPR-487) — is no decision call for drift and one PERCEIVE for every cycle after which the Field moved, its verdict from the judgeless `DriftReceptor`, with the lesson question, if asked, in a request of its own; `WithPerceive` is one RECALL beside every re-run PERCEIVE. `LearnCadence.WhenLesson(keepAbove)` — `keepAbove` strictly in (0, 1), no default — is the same one call again, the lesson question riding in the receptor's request, plus one deterministic knowledge row per seat that ran in a successful cycle whose `p(true)` reached the threshold, tagged `cycle:<n>`; `LearnCadence.EveryCycle` is those rows after every successful cycle with no judge. Neither touches the close-time LEARN. `open` refuses `Record`, `WhenDrifted` and `WhenLesson` on a host seat with no transport, and `Record`, `WhenDrifted` and `WhenMoved` with `FieldScope.Off` or a host with no `FieldService`; `WhenMoved` needs no transport, and the two `EveryCycle`s need nothing |
 | `DriftReceptor` | `internal class DriftReceptor(reasoning, moveAbove: Double?, clip, alsoAsk) : Probe<RunDrift>` (`propel/DriftReceptor.kt`, AMPR-483): the decision-backed probe of AMPR-381 J6. `evaluate` is `Holds` with no call for an empty delta, `Violated` with no call for a delta of only `PROTECTED` rows, else one `decide` under OBSERVE read against `moveAbove` — `Violated` at or above, `Holds` below — and `Undetermined(EVIDENCE_UNREADABLE)` for a self-reported or missing distribution or a transport that threw. Evaluated inside a `ProbeSuite` over the host's door under the run id; the lesson question rides in `alsoAsk` and comes back on `judgments`. A null `moveAbove` is no judge (`WhenMoved`, AMPR-487): the first two rules hold, any other non-empty delta is `Violated("moved: n changes …")`, nothing is asked, and `alsoAsk` must be empty |
@@ -736,7 +755,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RecallSource` / `Recalled` | The consumer-implemented corpus SPI (`memory/`, beside `MemoryStore`) and one item of it |
 | `PlanGate` / `PlanDecision` | `review(plan)` → `Approved(plan)` (possibly trimmed) or `Stopped(reason)`; `reviewChangedStep(step, approved, actual)` when a step is about to run with arguments the gate did not approve, defaulting to `review` of a one-step plan carrying `actual` |
 | `StepArguments` / `Task.Step.argumentsHash` | `canonical`, `hash` (SHA-256 hex) and `same` over a step's arguments: key order never matters, a value always does, and none / `null` / `{}` are one value |
-| `RunResult` / `RunStatus` | `cyclesUsed`, `stepOutcomes` (each with its `origin`), `outcome`, `readExternalContent`, `resumable` (true only for a `Held` run whose record was committed), `refusal` (the refusal that ended the run, else null; invariant 31), `usage` (what it had cost, or null when the record could not be read; invariant 33); `Succeeded` / `Failed` / `Stopped` / `Held` / `Partial` |
+| `RunResult` / `RunStatus` | `cyclesUsed`, `stepOutcomes` (each with its `origin`), `outcome`, `readExternalContent`, `resumable` (true only for a `Held` run whose record was committed), `refusal` (the refusal that ended the run, else null; invariant 31), `usage` (what it had cost, or null when the record could not be read; invariant 33), `violations` (the verifier's `Violated` reports as last evaluated, empty under `VerdictPolicy.Record`; invariant 11); `Succeeded` / `Failed` / `Stopped` / `Held` / `Partial` |
 | `HoldResolution` | How a person settled a hold: `Completed(details)` — the consumer performed the action, and `details` becomes the held step's result — or `Declined(reason)`, also used for an expired hold |
 | `HeldRunUnavailableException` | `resume` could not take the run up: `why` is `NoStore`, `NotHeld`, `StillOpen` or `AlreadyClaimed`. Thrown before anything is built or published |
 | `RunObservation` | What OBSERVE hands the verifier's Probes: run id, goal, cycle, prior results |
@@ -915,11 +934,20 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
   was judged beside the goal is not judged again). Nothing in `currentStatus()` or LEARN
   consults it, and a run that observes under the default cadence ends exactly as one that
   does not.
-- **Acting on a verdict in any direction but add-only.** The drift receptor's `Violated`
+- **Acting on the drift receptor's verdict in any direction but add-only.** Its `Violated`
   adds a PERCEIVE (and a RECALL) in front of the next OBSERVE; it never ends a run, never
   re-plans a cycle the planner already answered, never feeds the Breaker (a Hard rule stays
-  code, AMPR-381 J7) and never changes `RunResult`. A reader that wires a verdict to
-  anything else has left the direction the ticket was ruled in.
+  code, AMPR-381 J7) and never changes `RunResult`. A reader that wires it to
+  anything else has left the direction the ticket was ruled in. The one verdict that changes a
+  run's status is a verifier probe's, under `VerdictPolicy.Correct` (invariant 11).
+- **Letting a verdict acquit.** A `Holds` does not end a run early, does not make up for a
+  failed step, and is not needed for `Succeeded`; neither is an `Undetermined` a conviction.
+  The goal-met bench called 10.9% to 15.0% of unmet runs met, which is why AMPR-422 Q2 was
+  answered no.
+- **Numbering the evaluation at the cap with the cycle just run.** With `cycles = 1` a probe
+  would see cycle 1 twice, and one that passes on cycle 1 because "nothing has run yet" would
+  clear the finished run unchecked. The bracket carries the cycle just run; the
+  `RunObservation` carries the next.
 - **Rolling the drift baseline under `Record`.** Under `WhenDrifted` a `Holds` moves the
   baseline to the after-cycle snapshot because the receptor *judged* those changes beside
   the goal; under `Record` nothing judged anything, so the baseline stays PERCEIVE's and
