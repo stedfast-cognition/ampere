@@ -88,6 +88,7 @@ class AmpereConfigYamlTest {
             "openai" to "gpt-5",
             "openai" to "gpt-5-mini",
             "openai" to "gpt-5-nano",
+            "openai" to "gpt-5.1",
             "openai" to "o3",
             "openai" to "o3-mini",
             "gemini" to "pro-2.5",

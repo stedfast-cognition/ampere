@@ -79,11 +79,11 @@
                     "isFallback": true
                 },
                 "tier": "LOW",
-                "estimatedWattCost": 0.007,
-                "candidateCount": 33,
-                "runnerUpProvider": "Google",
-                "runnerUpWattCost": 0.007,
-                "savingsVsRunnerUp": 0.0,
+                "estimatedWattCost": 1.7500000000000003E-4,
+                "candidateCount": 32,
+                "runnerUpProvider": "Anthropic",
+                "runnerUpWattCost": 2.0E-4,
+                "savingsVsRunnerUp": 2.4999999999999984E-5,
                 "eventType": "RouteResolved"
             },
             "truncated": false

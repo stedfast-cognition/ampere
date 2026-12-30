@@ -51,11 +51,11 @@
                     "isFallback": false
                 },
                 "tier": "NORMAL",
-                "estimatedWattCost": 0.007,
-                "candidateCount": 22,
-                "runnerUpProvider": "Google",
-                "runnerUpWattCost": 0.007,
-                "savingsVsRunnerUp": 0.0,
+                "estimatedWattCost": 0.003,
+                "candidateCount": 21,
+                "runnerUpProvider": "OpenAI",
+                "runnerUpWattCost": 0.0035,
+                "savingsVsRunnerUp": 5.0E-4,
                 "eventType": "RouteResolved"
             },
             "truncated": false

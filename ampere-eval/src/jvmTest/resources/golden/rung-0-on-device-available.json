@@ -52,10 +52,10 @@
                 },
                 "tier": "LOW",
                 "estimatedWattCost": 0.0,
-                "candidateCount": 34,
+                "candidateCount": 33,
                 "runnerUpProvider": "Google",
-                "runnerUpWattCost": 0.007,
-                "savingsVsRunnerUp": 0.007,
+                "runnerUpWattCost": 1.7500000000000003E-4,
+                "savingsVsRunnerUp": 1.7500000000000003E-4,
                 "eventType": "RouteResolved"
             },
             "truncated": false

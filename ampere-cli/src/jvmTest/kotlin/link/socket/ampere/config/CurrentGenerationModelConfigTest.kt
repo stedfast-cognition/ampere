@@ -43,7 +43,7 @@ class CurrentGenerationModelConfigTest {
         "gemini" to "flash-3.5-lite" to "gemini-3.5-flash-lite",
     )
 
-    /** Keys of models their makers have shut down (AMPR-488, AMPR-528, AMPR-530). */
+    /** Keys of models their makers have shut down, or are about to (AMPR-488, AMPR-528, AMPR-530, AMPR-553). */
     private val shutDownModelKeys = listOf(
         "openai" to "o4-mini",
         "openai" to "o3-mini",
@@ -51,6 +51,7 @@ class CurrentGenerationModelConfigTest {
         "openai" to "gpt-5",
         "openai" to "gpt-5-mini",
         "openai" to "gpt-5-nano",
+        "openai" to "gpt-5.1",
         "anthropic" to "sonnet-4.5",
         "gemini" to "pro-2.5",
         "gemini" to "flash-2.5",

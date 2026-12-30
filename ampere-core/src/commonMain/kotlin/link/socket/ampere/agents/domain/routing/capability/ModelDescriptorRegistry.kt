@@ -208,22 +208,85 @@ class InMemoryModelDescriptorRegistry(
         )
 
         /**
-         * Representative blended large-tier generation cost in USD per
-         * normalized Watt (1 Watt = 1000 tokens), from June 2026 provider rates.
-         * Google is cheapest and Anthropic priciest — a ~3.7× spread at the
-         * large tier (the widest tier, per the AMPR-210 unit-economics
-         * analysis). Cost stays provider-derived for now (AMPR-214): every model
-         * inherits its owning provider's rate rather than authoring per-model
-         * cost. These are provider *data*; cost-aware selection reads them and
-         * never hardcodes them.
+         * How many input tokens a routed call is assumed to read for each token it
+         * writes. The one assumption behind every rate the relay ranks by.
          */
-        private const val GOOGLE_USD_PER_WATT: Double = 0.007
-        private const val OPENAI_USD_PER_WATT: Double = 0.014
-        private const val ANTHROPIC_USD_PER_WATT: Double = 0.026
+        private const val INPUT_TOKENS_PER_OUTPUT_TOKEN: Double = 3.0
+
+        /**
+         * One routing rate from a model's two list prices, both in USD per million
+         * tokens: their average, weighted by [INPUT_TOKENS_PER_OUTPUT_TOKEN], in USD
+         * per normalized Watt (1 Watt = 1000 tokens).
+         */
+        internal fun blendedUsdPerWatt(
+            inputUsdPerMillionTokens: Double,
+            outputUsdPerMillionTokens: Double,
+        ): Double =
+            (inputUsdPerMillionTokens * INPUT_TOKENS_PER_OUTPUT_TOKEN + outputUsdPerMillionTokens) /
+                (INPUT_TOKENS_PER_OUTPUT_TOKEN + 1.0) / 1_000.0
+
+        /**
+         * What a bundled model with no entry in [MODEL_USD_PER_WATT] costs: the rate
+         * of its provider's current flagship, so a model nobody has priced is never
+         * chosen for looking cheap. `ModelCostCatalogueGuardTest` holds each to the
+         * model it is taken from.
+         */
+        internal val ANTHROPIC_USD_PER_WATT: Double = blendedUsdPerWatt(4.0, 20.0) // claude-opus-5-6
+        internal val GOOGLE_USD_PER_WATT: Double = blendedUsdPerWatt(4.0, 20.0) // gemini-4-carbon
+        internal val OPENAI_USD_PER_WATT: Double = blendedUsdPerWatt(2.0, 10.0) // gpt-6-sol
+
+        /**
+         * What each bundled cloud model costs to route to (AMPR-553), from its list
+         * prices for input and output tokens. Cost only orders the models that already
+         * clear a call's floor; [MODEL_RUNGS] decides which those are.
+         *
+         * Authored here because the seed is built synchronously and the pricing
+         * catalogue, `files/provider_pricing.v1.json`, loads through a suspend read.
+         * The catalogue stays the authority: `ModelCostCatalogueGuardTest` derives each
+         * rate from its entry's first tier and fails when the two differ, so a price
+         * changes in both places at once. Cached and long-context tiers are not routed on.
+         */
+        internal val MODEL_USD_PER_WATT: Map<String, Double> = mapOf(
+            // ── Anthropic / Claude ────────────────────────────────────────────
+            "claude-haiku-4-5" to blendedUsdPerWatt(1.00, 5.00),
+            "claude-haiku-5-5" to blendedUsdPerWatt(0.10, 0.50),
+            "claude-sonnet-4-6" to blendedUsdPerWatt(3.00, 15.00),
+            "claude-sonnet-5" to blendedUsdPerWatt(2.00, 10.00),
+            "claude-sonnet-5-5" to blendedUsdPerWatt(2.00, 10.00),
+            "claude-sonnet-5-6" to blendedUsdPerWatt(2.00, 10.00),
+            "claude-opus-4-5-20251101" to blendedUsdPerWatt(5.00, 25.00),
+            "claude-opus-4-6" to blendedUsdPerWatt(5.00, 25.00),
+            "claude-opus-4-7" to blendedUsdPerWatt(5.00, 25.00),
+            "claude-opus-4-8" to blendedUsdPerWatt(5.00, 25.00),
+            "claude-opus-5" to blendedUsdPerWatt(5.00, 25.00),
+            "claude-opus-5-5" to blendedUsdPerWatt(4.00, 20.00),
+            "claude-opus-5-6" to blendedUsdPerWatt(4.00, 20.00),
+            "claude-fable-5-1" to blendedUsdPerWatt(10.00, 50.00),
+            // ── OpenAI / GPT ──────────────────────────────────────────────────
+            "gpt-4o-mini" to blendedUsdPerWatt(0.15, 0.60),
+            "gpt-5.6-luna" to blendedUsdPerWatt(0.20, 1.20),
+            "gpt-5.4-mini" to blendedUsdPerWatt(0.75, 4.50),
+            "gpt-4.1-mini" to blendedUsdPerWatt(0.40, 1.60),
+            "gpt-4o" to blendedUsdPerWatt(2.50, 10.00),
+            "gpt-6-luna" to blendedUsdPerWatt(0.10, 0.50),
+            "gpt-4.1" to blendedUsdPerWatt(2.00, 8.00),
+            "gpt-5.6-terra" to blendedUsdPerWatt(2.00, 12.00),
+            "gpt-5.4" to blendedUsdPerWatt(2.50, 15.00),
+            "gpt-5.5" to blendedUsdPerWatt(5.00, 30.00),
+            "gpt-5.6-sol" to blendedUsdPerWatt(4.00, 20.00),
+            "gpt-6-sol" to blendedUsdPerWatt(2.00, 10.00),
+            // ── Google / Gemini ───────────────────────────────────────────────
+            "gemini-2.5-flash-lite" to blendedUsdPerWatt(0.10, 0.40),
+            "gemini-3.5-flash-lite" to blendedUsdPerWatt(0.30, 2.50),
+            "gemini-3.6-flash" to blendedUsdPerWatt(1.50, 7.50),
+            "gemini-3.8-flash" to blendedUsdPerWatt(1.50, 7.50),
+            "gemini-3.1-pro-preview" to blendedUsdPerWatt(2.00, 12.00),
+            "gemini-4-carbon" to blendedUsdPerWatt(4.00, 20.00),
+        )
 
         /**
          * Rung assignments for every model in the bundled cloud catalogs.
-         * Update this map when a new frontier model ships — no other file needs to change.
+         * When a new model ships, add it here and to [MODEL_USD_PER_WATT].
          *
          * Rungs are assigned by generation and capability tier, consistent with
          * each model's [AIModelFeatures.reasoningLevel] (no LOW-reasoning model
@@ -265,7 +328,6 @@ class InMemoryModelDescriptorRegistry(
             "gpt-6-luna" to CapabilityRung.TWO,
             "gpt-4.1" to CapabilityRung.THREE,
             "gpt-5.6-terra" to CapabilityRung.THREE,
-            "gpt-5.1" to CapabilityRung.FOUR,
             "gpt-5.4" to CapabilityRung.FOUR,
             "gpt-5.5" to CapabilityRung.FOUR,
             "gpt-5.6-sol" to CapabilityRung.FOUR,
@@ -288,12 +350,12 @@ class InMemoryModelDescriptorRegistry(
          * Projects an [AIModel] into a [ModelDescriptor] from its own metadata:
          * reasoning and inputs come from [AIModelFeatures][link.socket.ampere.domain.ai.model.AIModelFeatures],
          * the context window from [ModelLimits][link.socket.ampere.domain.limits.ModelLimits],
-         * cost from the owning provider, and the rung from [MODEL_RUNGS] — `null`
-         * (unrated) if [name] has no entry, never a silent default.
+         * cost from [MODEL_USD_PER_WATT] or else [providerUsdPerWatt], and the rung from
+         * [MODEL_RUNGS] — `null` (unrated) if [name] has no entry, never a silent default.
          */
         private fun AIModel.toModelDescriptor(
             providerId: ProviderId,
-            costPerWatt: Double,
+            providerUsdPerWatt: Double,
         ): ModelDescriptor = ModelDescriptor(
             modelName = name,
             providerId = providerId,
@@ -304,7 +366,7 @@ class InMemoryModelDescriptorRegistry(
                 .toInt(),
             supportedInputs = features.supportedInputs,
             cost = CostPolicy.Metered,
-            costPerWatt = costPerWatt,
+            costPerWatt = MODEL_USD_PER_WATT[name] ?: providerUsdPerWatt,
             availabilityGated = false,
             rung = MODEL_RUNGS[name],
         )
@@ -353,8 +415,8 @@ class InMemoryModelDescriptorRegistry(
                 Triple(AIProvider_Google.id, AIModel_Gemini.ALL_MODELS, GOOGLE_USD_PER_WATT),
                 Triple(AIProvider_OpenAI.id, AIModel_OpenAI.ALL_MODELS, OPENAI_USD_PER_WATT),
             )
-            val cloudDescriptors = modelsByProvider.flatMap { (providerId, models, costPerWatt) ->
-                models.map { model -> model.toModelDescriptor(providerId, costPerWatt) }
+            val cloudDescriptors = modelsByProvider.flatMap { (providerId, models, providerUsdPerWatt) ->
+                models.map { model -> model.toModelDescriptor(providerId, providerUsdPerWatt) }
             }
             return cloudDescriptors + onDeviceModelDescriptors()
         }

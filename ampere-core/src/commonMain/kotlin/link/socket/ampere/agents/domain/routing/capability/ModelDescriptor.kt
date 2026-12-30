@@ -58,9 +58,10 @@ data class ModelDescriptor(
         /**
          * Neutral mid-tier cloud rate (USD per normalized Watt) used when a
          * descriptor does not specify one. Representative only; the registry
-         * seeds real per-provider rates.
+         * seeds each bundled model's own rate, and this sits in the middle of them
+         * (AMPR-553).
          */
-        const val DEFAULT_COST_PER_WATT: Double = 0.014
+        const val DEFAULT_COST_PER_WATT: Double = 0.004
     }
 }
 

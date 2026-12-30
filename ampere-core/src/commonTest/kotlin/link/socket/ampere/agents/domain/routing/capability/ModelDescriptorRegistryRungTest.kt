@@ -95,7 +95,6 @@ class ModelDescriptorRegistryRungTest {
             "claude-fable-5-1",
             "claude-opus-5-5",
             "claude-opus-5-6",
-            "gpt-5.1",
             "gpt-5.4",
             "gpt-5.5",
             "gpt-5.6-sol",

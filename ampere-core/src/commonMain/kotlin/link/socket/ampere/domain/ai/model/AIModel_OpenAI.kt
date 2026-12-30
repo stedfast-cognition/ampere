@@ -117,6 +117,8 @@ sealed class AIModel_OpenAI(
         limits = o3_mini_LIMITS,
     )
 
+    /** OpenAI shuts it down on 2027-04-01, so not in [ALL_MODELS] and never routed to (AMPR-553). */
+    @Deprecated("OpenAI shuts gpt-5.1 down on 2027-04-01; every call to it fails from then. Use GPT_6_Sol.")
     data object GPT_5_1 : AIModel_OpenAI(
         name = GPT_5_1_NAME,
         displayName = GPT_5_1_DISPLAY_NAME,
@@ -1048,7 +1050,6 @@ sealed class AIModel_OpenAI(
         // null entries. Lazy defers evaluation until the companion is fully set up.
         val ALL_MODELS by lazy {
             listOf(
-                GPT_5_1,
                 GPT_5_4,
                 GPT_5_4_mini,
                 GPT_5_5,

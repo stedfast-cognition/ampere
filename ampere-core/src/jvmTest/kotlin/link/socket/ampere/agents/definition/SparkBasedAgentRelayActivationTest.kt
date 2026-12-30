@@ -117,8 +117,7 @@ class SparkBasedAgentRelayActivationTest {
         assertEquals("code-response", response)
 
         // Floor respected: the relay selected the cheapest catalog model whose
-        // rung clears THREE — Gemini 3.8 Flash (Google, the cheapest provider,
-        // rung THREE). It must NOT have downgraded to a sub-floor model.
+        // rung clears THREE — Gemini 3.8 Flash (rung THREE), by its own rate. It must NOT have downgraded to a sub-floor model.
         val selectedConfig = client.lastConfig.get()
         assertNotNull(selectedConfig, "the outbound client must have been called with a resolved config")
         assertEquals(
