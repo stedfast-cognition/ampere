@@ -35,6 +35,7 @@ import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.cli.layout.AgentMemoryPane
 import link.socket.ampere.cli.layout.CognitiveProgressPane
+import link.socket.ampere.config.modelDescriptorSource
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
 import link.socket.ampere.domain.ai.model.AIModel_Claude
@@ -197,6 +198,7 @@ class GoalHandler(
             // with no section, the default executor and no extra tools.
             executor = context.executor,
             additionalTools = context.harnessTools,
+            modelDescriptorSource = modelDescriptorSource(context.userConfig),
         )
     }
 

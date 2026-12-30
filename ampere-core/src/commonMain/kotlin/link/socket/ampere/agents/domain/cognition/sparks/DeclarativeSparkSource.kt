@@ -82,7 +82,6 @@ internal fun DeclarativeSparkSource.Phase.toLegacySource(): DeclarativePhaseSpar
         body = body,
         phases = frontmatter.phases,
         tags = frontmatter.tags,
-        modelPreference = frontmatter.modelPreference,
         phaseContributions = phaseContributions,
         agentRole = frontmatter.agentRole,
         requestedToolIds = frontmatter.requestedToolIds,

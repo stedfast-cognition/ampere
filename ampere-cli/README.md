@@ -486,6 +486,10 @@ The CLI automatically loads configuration from these locations (in order of prec
 4. `.ampere/config.yaml` — Hidden config directory
 5. `.ampere/config.yml` — Hidden config directory
 
+A file that cannot be loaded stops the CLI with exit status 2. That includes any key the CLI
+does not know, at any level: the message names the key, and the fix is to correct or delete
+that line.
+
 ### Agent Workspace
 
 Agents can only write files inside one explicitly chosen directory. It is resolved, in order, from:
@@ -662,6 +666,23 @@ ai:
 
 When Anthropic fails, OpenAI is tried. If OpenAI fails, Gemini is tried.
 
+### Model Overrides
+
+A `model-overrides:` section re-rates models in the bundled catalogue that routing picks from.
+Each entry changes only the fields it lists:
+
+```yaml
+model-overrides:
+  claude-haiku-4-5:
+    rung: TWO                      # ZERO, ONE, TWO, THREE, or FOUR
+  gemini-3.6-flash:
+    cost-per-watt: 0.009           # USD per 1000 tokens
+    capabilities: [TOOL_CALLING, LONG_CONTEXT]
+```
+
+Entries are keyed by the provider's model id, not the short name `ai.model` takes. An id that
+is not in the catalogue, or an unknown rung, stops the CLI at startup.
+
 ### Coding Harnesses
 
 A `harnesses:` section hands a plan step's work to an external coding agent that speaks the
@@ -792,11 +813,15 @@ Additional configuration via environment variables:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `AMPERE_LOG_LEVEL` | Logging verbosity (DEBUG, INFO, WARN, ERROR) | INFO |
-| `ANTHROPIC_API_KEY` | Anthropic API key | — |
-| `OPENAI_API_KEY` | OpenAI API key | — |
-| `GOOGLE_API_KEY` | Google/Gemini API key | — |
 | `AMPERE_WORK_SOURCE_TOKEN` | Static work-source token that overrides the keychain credential for one run | — |
 | `AMPERE_OAUTH_CLIENT_SECRET` | OAuth client secret `ampere credential seed`, or `authorize --client-id`, stores with the credential | — |
+
+### Provider API Keys
+
+The CLI is built with its provider keys: it uses the `anthropic_api_key`, `openai_api_key`,
+`google_api_key` and `openrouter_api_key` values that were in `local.properties` when it was
+built, so changing one means rebuilding. It does not read them from the environment or from
+`ampere.yaml`, and refuses an `apiKey` under `ai` or a backup.
 
 ### Database
 

@@ -181,7 +181,8 @@ Four variants exist today, addressed by the `"type"` discriminator:
   `phaseContributions`; text outside those headers becomes the base
   `promptContribution`. Fields:
   `id`, `name`, `whenToUse`, `phases`, `tags`, `agentRole`,
-  `requestedToolIds`, `modelPreference`.
+  `requestedToolIds`. It names no model: a model is declared on the seat or
+  role that runs, and a spark that sets `modelPreference` is refused (AMPR-558).
 - **`"role"`** (`RoleSparkFrontmatter`) — capability-bearing. The body is
   preserved verbatim as `promptContribution` (no per-phase section
   extraction; role guidance applies uniformly across phases). Fields:

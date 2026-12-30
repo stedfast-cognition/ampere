@@ -3,9 +3,13 @@ package link.socket.ampere.config
 import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlConfiguration
 import java.io.File
+import kotlinx.coroutines.runBlocking
 
 /**
  * Parser for Ampere YAML configuration files.
+ *
+ * A key either means something or fails the load by name (AMPR-558): an unknown key, an
+ * `apiKey`, and a `model-overrides:` section that cannot be applied are all refused.
  *
  * Example usage:
  * ```kotlin
@@ -17,7 +21,7 @@ object ConfigParser {
 
     private val yaml = Yaml(
         configuration = YamlConfiguration(
-            strictMode = false,  // Allow unknown keys for forward compatibility
+            strictMode = true,  // A misspelt key must not read as applied
         )
     )
 
@@ -33,7 +37,13 @@ object ConfigParser {
         require(file.canRead()) { "Cannot read configuration file: ${file.absolutePath}" }
 
         val content = file.readText()
-        return parse(content)
+        val config = parse(content).copy(sourceFile = file)
+
+        // An AgentFactory falls back to the bundled catalogue when its source fails to load, so
+        // an override naming an unknown model or rung has to be refused here or not at all.
+        runBlocking { modelDescriptorSource(config)?.load()?.getOrThrow() }
+
+        return config
     }
 
     /**
@@ -43,8 +53,12 @@ object ConfigParser {
      * @return Parsed configuration
      */
     fun parse(content: String): AmpereConfig {
-        return yaml.decodeFromString(AmpereConfig.serializer(), content)
+        val config = yaml.decodeFromString(AmpereConfig.serializer(), content)
+        require(!config.ai.hasApiKey()) { API_KEY_REFUSED }
+        return config
     }
+
+    private fun AIProviderConfig.hasApiKey(): Boolean = apiKey != null || backups.any { it.hasApiKey() }
 
     /**
      * Validate a configuration without fully parsing it.
@@ -156,6 +170,10 @@ object ConfigParser {
             emptyList()
         }
     }
+
+    private const val API_KEY_REFUSED =
+        "'apiKey' is not read by the CLI: remove it. The CLI uses the keys in local.properties at the " +
+            "time it was built (anthropic_api_key, openai_api_key, google_api_key, openrouter_api_key)"
 
     private const val OPENROUTER = "openrouter"
 
