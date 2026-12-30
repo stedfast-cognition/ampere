@@ -18,6 +18,8 @@ import link.socket.ampere.llm.decide.stateDigest
  * @property index The call's place among its seat's calls in that run, from 0.
  * @property requestDigest [requestDigest] of what was sent.
  * @property reply The reply's text, or null when the reply had none or the call failed.
+ * @property finishReason Why the reply ended, as the transport said it. A run words a reply that was
+ *   cut off differently from one it could not read, and that wording reaches later prompts.
  * @property modelId The model that answered, which need not be the one asked for.
  * @property estimatedCostUsd What the transport said the call cost. Null when it did not say; a
  *   replay then prices [usage] by the bundled catalogue as it stands, as the live run did.
@@ -32,6 +34,7 @@ data class RecordedRunCall(
     val index: Int,
     val requestDigest: String,
     val reply: String? = null,
+    val finishReason: String? = null,
     val usage: TokenUsage = TokenUsage(),
     val providerId: ProviderId? = null,
     val modelId: String? = null,

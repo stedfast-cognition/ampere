@@ -5,6 +5,7 @@ import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
+import com.aallam.openai.api.core.FinishReason
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
@@ -147,6 +148,7 @@ class RunRecorder(
             val model = configuration.model
             return copy(
                 reply = answered.completion.choices.firstOrNull()?.message?.content,
+                finishReason = answered.completion.choices.firstOrNull()?.finishReason?.value,
                 usage = served?.usage
                     ?: answered.completion.usage?.let { TokenUsage(it.promptTokens, it.completionTokens) }
                     ?: TokenUsage(),
@@ -245,6 +247,7 @@ class RunPlayback(
                             ChatChoice(
                                 index = 0,
                                 message = ChatMessage(role = ChatRole.Assistant, content = call.reply),
+                                finishReason = call.finishReason?.let(::FinishReason),
                             ),
                         ),
                     ),

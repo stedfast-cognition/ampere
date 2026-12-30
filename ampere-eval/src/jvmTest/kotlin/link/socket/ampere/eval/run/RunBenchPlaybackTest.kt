@@ -4,6 +4,7 @@ import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
+import com.aallam.openai.api.core.FinishReason
 import com.aallam.openai.api.model.ModelId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -42,6 +43,14 @@ class RunBenchPlaybackTest {
         assertEquals(recorded, replayed)
         assertEquals(4, replayed.arm(RunArms.TRIO_TIERED).goalsMet)
         assertTrue(replayed.arms.all { it.wallClock.isPositive() })
+    }
+
+    @Test
+    fun `a reply that was cut off replays as cut off`() = runBlocking<Unit> {
+        val (recorded, calls) = record(perception = "[{\"observation\": \"the goal is" to FinishReason.Length)
+
+        assertTrue(calls.any { it.finishReason == "length" })
+        assertEquals(recorded, replay(calls))
     }
 
     @Test
@@ -121,11 +130,12 @@ class RunBenchPlaybackTest {
     }
 
     private suspend fun record(
+        perception: Pair<String, FinishReason> = "[]" to FinishReason.Stop,
         answer: (String) -> String = { if ("Add two and two" in it) "ANSWER: 4" else "ANSWER: 9" },
     ): Pair<RunBenchReport, List<RecordedRunCall>> {
         val clock = PlaybackClock()
         val recorder = RunRecorder()
-        val transport = ScriptedTransport(clock, ScriptedTransport::seatsShownIn, answer)
+        val transport = ScriptedTransport(clock, ScriptedTransport::seatsShownIn, perception, answer)
         val report = withRunHost(clock) { RunBench(it, recorder).run(cases, RunArms.all(transport), repeats = 2) }
         assertEquals(transport.calls.size, recorder.calls.size)
         return report to recorder.calls
