@@ -247,12 +247,14 @@ class InMemoryModelDescriptorRegistry(
             "claude-sonnet-4-6" to CapabilityRung.THREE,
             "claude-sonnet-5" to CapabilityRung.THREE,
             "claude-sonnet-5-5" to CapabilityRung.THREE,
+            "claude-sonnet-5-6" to CapabilityRung.THREE,
             "claude-opus-4-5-20251101" to CapabilityRung.FOUR,
             "claude-opus-4-6" to CapabilityRung.FOUR,
             "claude-opus-4-7" to CapabilityRung.FOUR,
             "claude-opus-4-8" to CapabilityRung.FOUR,
             "claude-opus-5" to CapabilityRung.FOUR,
             "claude-opus-5-5" to CapabilityRung.FOUR,
+            "claude-opus-5-6" to CapabilityRung.FOUR,
             "claude-fable-5-1" to CapabilityRung.FOUR,
             // ── OpenAI / GPT ──────────────────────────────────────────────────
             "gpt-4o-mini" to CapabilityRung.ONE,
@@ -279,7 +281,7 @@ class InMemoryModelDescriptorRegistry(
             // preview, rated FOUR, at a higher price.
             "gemini-3.8-flash" to CapabilityRung.THREE,
             "gemini-3.1-pro-preview" to CapabilityRung.FOUR,
-            "gemini-4-argon" to CapabilityRung.FOUR,
+            "gemini-4-carbon" to CapabilityRung.FOUR,
         )
 
         /**

@@ -123,12 +123,14 @@ internal data class YamlAIProviderConfig(
 
 private fun toClaudeModel(model: String): AIModel_Claude = when (model.lowercase()) {
     "fable-5.1" -> AIModel_Claude.Fable_5_1
+    "opus-5.6" -> AIModel_Claude.Opus_5_6
     "opus-5.5" -> AIModel_Claude.Opus_5_5
     "opus-5" -> AIModel_Claude.Opus_5
     "opus-4.8" -> AIModel_Claude.Opus_4_8
     "opus-4.7" -> AIModel_Claude.Opus_4_7
     "opus-4.6" -> AIModel_Claude.Opus_4_6
     "opus-4.5" -> AIModel_Claude.Opus_4_5
+    "sonnet-5.6" -> AIModel_Claude.Sonnet_5_6
     "sonnet-5.5" -> AIModel_Claude.Sonnet_5_5
     "sonnet-5" -> AIModel_Claude.Sonnet_5
     "sonnet-4.6" -> AIModel_Claude.Sonnet_4_6
@@ -136,8 +138,8 @@ private fun toClaudeModel(model: String): AIModel_Claude = when (model.lowercase
     "haiku-4.5" -> AIModel_Claude.Haiku_4_5
     else -> throw IllegalArgumentException(
         "Unknown Claude model: $model. Supported: " +
-            "fable-5.1, opus-5.5, opus-5, opus-4.8, opus-4.7, opus-4.6, opus-4.5, sonnet-5.5, " +
-            "sonnet-5, sonnet-4.6, haiku-5.5, haiku-4.5",
+            "fable-5.1, opus-5.6, opus-5.5, opus-5, opus-4.8, opus-4.7, opus-4.6, opus-4.5, sonnet-5.6, " +
+            "sonnet-5.5, sonnet-5, sonnet-4.6, haiku-5.5, haiku-4.5",
     )
 }
 
@@ -164,13 +166,13 @@ private fun toOpenAIModel(model: String): AIModel_OpenAI = when (model.lowercase
 
 private fun toGeminiModel(model: String): AIModel_Gemini = when (model.lowercase()) {
     "pro-3.1-preview", "pro-3" -> AIModel_Gemini.Pro_3_1_Preview
-    "argon-4" -> AIModel_Gemini.Argon_4
+    "carbon-4" -> AIModel_Gemini.Carbon_4
     "flash-3.8" -> AIModel_Gemini.Flash_3_8
     "flash-3.6" -> AIModel_Gemini.Flash_3_6
     "flash-3.5-lite" -> AIModel_Gemini.Flash_Lite_3_5
     "flash-2.5-lite" -> AIModel_Gemini.Flash_Lite_2_5
     else -> throw IllegalArgumentException(
         "Unknown Gemini model: $model. Supported: " +
-            "pro-3.1-preview, argon-4, flash-3.8, flash-3.6, flash-3.5-lite, flash-2.5-lite",
+            "pro-3.1-preview, carbon-4, flash-3.8, flash-3.6, flash-3.5-lite, flash-2.5-lite",
     )
 }

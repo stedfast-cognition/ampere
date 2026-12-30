@@ -204,6 +204,40 @@ sealed class AIModel_Claude(
         limits = CURRENT_GENERATION_LIMITS,
     )
 
+    // ---- 5.6 generation: as 5.5, and thinking cannot be turned off on either model:
+    // `disabled`, `between_tools` and a thinking budget are each a 400 ----
+
+    /**
+     * Needs 30-day data retention: a call from an organisation on zero data retention
+     * is a 400 unless Anthropic has made that organisation eligible for this model.
+     */
+    data object Opus_5_6 : AIModel_Claude(
+        name = Opus_5_6_NAME,
+        displayName = Opus_5_6_DISPLAY_NAME,
+        description = Opus_5_6_DESCRIPTION,
+        features = currentGenerationFeatures(
+            reasoningLevel = RelativeReasoning.HIGH,
+            speed = RelativeSpeed.NORMAL,
+            cutoffDate = GENERATION_5_6_CUTOFF,
+            supportsSamplingParameters = false,
+        ),
+        limits = CURRENT_GENERATION_LIMITS,
+    )
+
+    /** Always thinks. Unlike [Sonnet_5_5] it refuses `between_tools`; a lower effort is the only way to think less. */
+    data object Sonnet_5_6 : AIModel_Claude(
+        name = Sonnet_5_6_NAME,
+        displayName = Sonnet_5_6_DISPLAY_NAME,
+        description = Sonnet_5_6_DESCRIPTION,
+        features = currentGenerationFeatures(
+            reasoningLevel = RelativeReasoning.NORMAL,
+            speed = RelativeSpeed.FAST,
+            cutoffDate = GENERATION_5_6_CUTOFF,
+            supportsSamplingParameters = false,
+        ),
+        limits = CURRENT_GENERATION_LIMITS,
+    )
+
     /**
      * A Claude model Ampere has no bundled entry for, constructed by ID so a
      * consumer can roll to a new model without waiting on an Ampere release.
@@ -260,8 +294,8 @@ sealed class AIModel_Claude(
         )
 
         /**
-         * One published row covers Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5,
-         * Sonnet 5, Haiku 4.5 and the Opus 4.x
+         * One published row covers Opus 5.6, Sonnet 5.6, Opus 5.5, Sonnet 5.5,
+         * Haiku 5.5, Opus 5, Sonnet 5, Haiku 4.5 and the Opus 4.x
          * / Sonnet 4.x pools. Limits are separate ITPM/OTPM, and for most models
          * cached input reads don't count toward ITPM.
          *
@@ -427,6 +461,16 @@ sealed class AIModel_Claude(
             seconds = 0,
         )
 
+        // Opus 5.6 and Sonnet 5.6 share one reliable knowledge cutoff.
+        private val GENERATION_5_6_CUTOFF = GMTDate(
+            year = 2026,
+            month = Month.OCTOBER,
+            dayOfMonth = 1,
+            hours = 0,
+            minutes = 0,
+            seconds = 0,
+        )
+
         private val Fable_5_1_CUTOFF = GMTDate(
             year = 2026,
             month = Month.JUNE,
@@ -563,7 +607,7 @@ sealed class AIModel_Claude(
         private const val Opus_5_5_NAME = "claude-opus-5-5"
         private const val Opus_5_5_DISPLAY_NAME = "Claude Opus 5.5"
         private const val Opus_5_5_DESCRIPTION =
-            "Anthropic's flagship Opus for demanding reasoning, coding, and long-horizon agentic work. " +
+            "Previous Opus for demanding reasoning, coding, and long-horizon agentic work. " +
                 "Thinking cannot be disabled (effort defaults to medium); rejects sampling parameters."
 
         private const val Sonnet_5_5_NAME = "claude-sonnet-5-5"
@@ -577,6 +621,19 @@ sealed class AIModel_Claude(
         private const val Haiku_5_5_DESCRIPTION =
             "The small, fast model for high-volume, cost-sensitive work such as summarization and " +
                 "subagents. Adaptive thinking on by default; rejects sampling parameters."
+
+        private const val Opus_5_6_NAME = "claude-opus-5-6"
+        private const val Opus_5_6_DISPLAY_NAME = "Claude Opus 5.6"
+        private const val Opus_5_6_DESCRIPTION =
+            "Anthropic's flagship Opus for demanding reasoning, coding, and long-horizon agentic work. " +
+                "Thinking is always on (effort defaults to medium); rejects sampling parameters. " +
+                "Requires 30-day data retention."
+
+        private const val Sonnet_5_6_NAME = "claude-sonnet-5-6"
+        private const val Sonnet_5_6_DISPLAY_NAME = "Claude Sonnet 5.6"
+        private const val Sonnet_5_6_DESCRIPTION =
+            "Speed and capability for everyday coding, agent, and enterprise work. Thinking is " +
+                "always on (effort defaults to medium); rejects sampling parameters."
 
         // ---- Models ----
 
@@ -598,6 +655,8 @@ sealed class AIModel_Claude(
                 Opus_5_5,
                 Sonnet_5_5,
                 Haiku_5_5,
+                Opus_5_6,
+                Sonnet_5_6,
             )
         }
     }

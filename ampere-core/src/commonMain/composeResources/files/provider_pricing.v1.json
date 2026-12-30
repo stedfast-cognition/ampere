@@ -1,7 +1,7 @@
 {
   "version": 1,
   "currency": "USD",
-  "publishedAt": "2026-10-24",
+  "publishedAt": "2026-12-29",
   "entries": [
     {
       "providerId": "openai",
@@ -409,6 +409,30 @@
       ]
     },
     {
+      "providerId": "anthropic",
+      "modelId": "claude-opus-5-6",
+      "tiers": [
+        {
+          "inputUsdPerMillionTokens": 4.0,
+          "outputUsdPerMillionTokens": 20.0,
+          "cacheReadUsdPerMillionTokens": 0.2,
+          "cacheWriteUsdPerMillionTokens": 5.0
+        }
+      ]
+    },
+    {
+      "providerId": "anthropic",
+      "modelId": "claude-sonnet-5-6",
+      "tiers": [
+        {
+          "inputUsdPerMillionTokens": 2.0,
+          "outputUsdPerMillionTokens": 10.0,
+          "cacheReadUsdPerMillionTokens": 0.1,
+          "cacheWriteUsdPerMillionTokens": 2.5
+        }
+      ]
+    },
+    {
       "providerId": "google",
       "modelId": "gemini-2.5-pro",
       "tiers": [
@@ -481,9 +505,9 @@
       "modelId": "gemini-3.8-flash",
       "tiers": [
         {
-          "inputUsdPerMillionTokens": 0.75,
-          "outputUsdPerMillionTokens": 3.75,
-          "cacheReadUsdPerMillionTokens": 0.075
+          "inputUsdPerMillionTokens": 1.5,
+          "outputUsdPerMillionTokens": 7.5,
+          "cacheReadUsdPerMillionTokens": 0.15
         }
       ]
     },
@@ -492,9 +516,9 @@
       "modelId": "gemini-3.6-flash",
       "tiers": [
         {
-          "inputUsdPerMillionTokens": 0.75,
-          "outputUsdPerMillionTokens": 3.75,
-          "cacheReadUsdPerMillionTokens": 0.075
+          "inputUsdPerMillionTokens": 1.5,
+          "outputUsdPerMillionTokens": 7.5,
+          "cacheReadUsdPerMillionTokens": 0.15
         }
       ]
     },
@@ -514,8 +538,19 @@
       "modelId": "gemini-4-argon",
       "tiers": [
         {
-          "inputUsdPerMillionTokens": 2.0,
-          "outputUsdPerMillionTokens": 10.0,
+          "inputUsdPerMillionTokens": 4.0,
+          "outputUsdPerMillionTokens": 20.0,
+          "cacheReadUsdPerMillionTokens": 0.2
+        }
+      ]
+    },
+    {
+      "providerId": "google",
+      "modelId": "gemini-4-carbon",
+      "tiers": [
+        {
+          "inputUsdPerMillionTokens": 4.0,
+          "outputUsdPerMillionTokens": 20.0,
           "cacheReadUsdPerMillionTokens": 0.2
         }
       ]

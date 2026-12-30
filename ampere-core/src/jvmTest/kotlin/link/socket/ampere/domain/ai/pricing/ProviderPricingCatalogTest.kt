@@ -20,7 +20,7 @@ class ProviderPricingCatalogTest {
 
         assertEquals(1, catalog.version)
         assertEquals("USD", catalog.currency)
-        assertEquals("2026-10-24", catalog.publishedAt)
+        assertEquals("2026-12-29", catalog.publishedAt)
         assertTrue(catalog.entries.isNotEmpty())
     }
 
@@ -72,7 +72,6 @@ class ProviderPricingCatalogTest {
             ("openai" to "gpt-5.5") to (5.0 to 30.0),
             ("openai" to "gpt-5.4-mini") to (0.75 to 4.5),
             ("google" to "gemini-3.1-pro-preview") to (2.0 to 12.0),
-            ("google" to "gemini-3.8-flash") to (0.75 to 3.75),
             // AMPR-488, read 2026-10-24.
             ("anthropic" to "claude-opus-5-5") to (4.0 to 20.0),
             ("anthropic" to "claude-sonnet-5-5") to (2.0 to 10.0),
@@ -81,9 +80,16 @@ class ProviderPricingCatalogTest {
             ("openai" to "gpt-6-luna") to (0.1 to 0.5),
             ("openai" to "gpt-5.6-terra") to (2.0 to 12.0),
             ("openai" to "gpt-5.6-luna") to (0.2 to 1.2),
-            ("google" to "gemini-4-argon") to (2.0 to 10.0),
-            ("google" to "gemini-3.6-flash") to (0.75 to 3.75),
             ("google" to "gemini-3.5-flash-lite") to (0.3 to 2.5),
+            // AMPR-528, read 2026-12-29.
+            ("anthropic" to "claude-opus-5-6") to (4.0 to 20.0),
+            ("anthropic" to "claude-sonnet-5-6") to (2.0 to 10.0),
+            ("google" to "gemini-4-carbon") to (4.0 to 20.0),
+            // Shut down, but Google answers an existing project's calls at Carbon's price.
+            ("google" to "gemini-4-argon") to (4.0 to 20.0),
+            // The rates that start 2027-01-01, when Google's promotion (0.75 / 3.75) ends.
+            ("google" to "gemini-3.8-flash") to (1.5 to 7.5),
+            ("google" to "gemini-3.6-flash") to (1.5 to 7.5),
         )
         expected.forEach { (key, rates) ->
             val pricing =
@@ -91,6 +97,26 @@ class ProviderPricingCatalogTest {
             val firstTier = pricing.tiers.first()
             assertEquals(rates.first, firstTier.inputUsdPerMillionTokens, "${key.second} input")
             assertEquals(rates.second, firstTier.outputUsdPerMillionTokens, "${key.second} output")
+        }
+    }
+
+    @Test
+    fun `the December 2026 rates carry their cached read and write prices`() = runTest {
+        // AMPR-528, read 2026-12-29. Google charges for no Gemini 4 cache write before 2027-01-12.
+        val expected = mapOf(
+            ("anthropic" to "claude-opus-5-6") to (0.2 to 5.0),
+            ("anthropic" to "claude-sonnet-5-6") to (0.1 to 2.5),
+            ("google" to "gemini-4-carbon") to (0.2 to null),
+            ("google" to "gemini-4-argon") to (0.2 to null),
+            ("google" to "gemini-3.8-flash") to (0.15 to null),
+            ("google" to "gemini-3.6-flash") to (0.15 to null),
+        )
+        expected.forEach { (key, rates) ->
+            val pricing =
+                assertNotNull(BundledProviderPricingCatalog.find(providerId = key.first, modelId = key.second))
+            val tier = pricing.tiers.single()
+            assertEquals(rates.first, tier.cacheReadUsdPerMillionTokens, "${key.second} cache read")
+            assertEquals(rates.second, tier.cacheWriteUsdPerMillionTokens, "${key.second} cache write")
         }
     }
 

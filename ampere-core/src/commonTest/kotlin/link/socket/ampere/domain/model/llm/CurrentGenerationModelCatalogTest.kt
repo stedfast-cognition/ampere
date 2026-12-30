@@ -42,13 +42,16 @@ class CurrentGenerationModelCatalogTest {
             "claude-haiku-5-5",
             "claude-sonnet-5-5",
             "claude-opus-5-5",
-            "gemini-4-argon",
             "gemini-3.5-flash-lite",
             "gemini-3.6-flash",
             "gpt-6-sol",
             "gpt-6-luna",
             "gpt-5.6-terra",
             "gpt-5.6-luna",
+            // AMPR-528.
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "gemini-4-carbon",
         )
         assertEquals(emptySet(), expected - names)
     }
@@ -82,6 +85,8 @@ class CurrentGenerationModelCatalogTest {
             "gpt-5-mini",
             "gpt-5-nano",
             "o3",
+            // Shut down 2026-12-15.
+            "gemini-4-argon",
         )
         assertEquals(emptySet(), allModels.map { it.name }.toSet() intersect retired)
     }
@@ -105,6 +110,8 @@ class CurrentGenerationModelCatalogTest {
             AIModel_Claude.Opus_5_5,
             AIModel_Claude.Sonnet_5_5,
             AIModel_Claude.Haiku_5_5,
+            AIModel_Claude.Opus_5_6,
+            AIModel_Claude.Sonnet_5_6,
             AIModel_OpenAI.GPT_6_Sol,
             AIModel_OpenAI.GPT_6_Luna,
             AIModel_OpenAI.GPT_5_6_Terra,
@@ -142,7 +149,7 @@ class CurrentGenerationModelCatalogTest {
                 "gemini-3.8-flash",
                 "gemini-3.6-flash",
                 "gemini-3.5-flash-lite",
-                "gemini-4-argon",
+                "gemini-4-carbon",
             ),
             gemini3OrLater.map { it.name }.toSet(),
         )
@@ -158,7 +165,7 @@ class CurrentGenerationModelCatalogTest {
             "gemini-3.8-flash" to ThinkingLevel.MEDIUM,
             "gemini-3.6-flash" to ThinkingLevel.MEDIUM,
             "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL,
-            "gemini-4-argon" to ThinkingLevel.MEDIUM,
+            "gemini-4-carbon" to ThinkingLevel.MEDIUM,
             // AMPR-501: each model page documents `medium` as the default.
             "gpt-5.5" to ThinkingLevel.MEDIUM,
             "gpt-5.6-sol" to ThinkingLevel.MEDIUM,
@@ -186,10 +193,18 @@ class CurrentGenerationModelCatalogTest {
             AIModel_Claude.Opus_5_5,
             AIModel_Claude.Sonnet_5_5,
             AIModel_Claude.Haiku_5_5,
+            AIModel_Claude.Opus_5_6,
+            AIModel_Claude.Sonnet_5_6,
         ).forEach { model ->
             assertEquals(TokenCount._1m, model.limits.token.contextWindow, model.name)
             assertEquals(TokenCount._128k, model.limits.token.maxOutput, model.name)
         }
+    }
+
+    @Test
+    fun `gemini 4 carbon is capped at the output of a call that does not stream`() {
+        assertEquals(TokenCount._1m, AIModel_Gemini.Carbon_4.limits.token.contextWindow)
+        assertEquals(TokenCount._32k, AIModel_Gemini.Carbon_4.limits.token.maxOutput)
     }
 
     @Test

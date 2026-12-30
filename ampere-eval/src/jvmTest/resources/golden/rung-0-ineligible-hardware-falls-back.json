@@ -80,7 +80,7 @@
                 },
                 "tier": "LOW",
                 "estimatedWattCost": 0.007,
-                "candidateCount": 31,
+                "candidateCount": 33,
                 "runnerUpProvider": "Google",
                 "runnerUpWattCost": 0.007,
                 "savingsVsRunnerUp": 0.0,
