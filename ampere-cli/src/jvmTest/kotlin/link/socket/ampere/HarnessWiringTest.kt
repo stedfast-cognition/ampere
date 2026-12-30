@@ -1,5 +1,6 @@
 package link.socket.ampere
 
+import com.github.ajalt.mordant.terminal.Terminal
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -11,11 +12,23 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import link.socket.ampere.agents.definition.AgentType
+import link.socket.ampere.agents.definition.SparkBasedAgent
+import link.socket.ampere.agents.definition.code.CodeState
+import link.socket.ampere.agents.domain.event.ToolEvent
+import link.socket.ampere.agents.domain.outcome.Outcome
+import link.socket.ampere.agents.domain.status.TaskStatus
+import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
 import link.socket.ampere.agents.execution.executor.FunctionExecutor
 import link.socket.ampere.agents.execution.executor.OPENCODE_EXECUTOR_ID
 import link.socket.ampere.agents.execution.executor.RoutedExecutor
+import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
+import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
+import link.socket.ampere.cli.goal.GoalHandler
+import link.socket.ampere.cli.layout.AgentMemoryPane
+import link.socket.ampere.cli.layout.CognitiveProgressPane
 import link.socket.ampere.config.ConfigParser
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -25,8 +38,9 @@ import org.junit.jupiter.api.io.TempDir
  * [RoutedExecutor] over [FunctionExecutor] on the [AmpereContext], bound to the CLI's workspace,
  * and `ampere status` reports each harness's health.
  *
- * The harness binary is a `sh` stand-in that answers `initialize` the way an ACP agent does —
- * a real process, spawned the way `opencode acp` would be. Every context here is given its own
+ * AMPR-542: the agents the CLI builds run on that router and are offered the tools it binds.
+ *
+ * The harness binary is a `sh` stand-in that speaks the ACP an agent does — a real process, spawned the way `opencode acp` would be. Every context here is given its own
  * database and no monitored directory, so nothing touches the home directory.
  */
 class HarnessWiringTest {
@@ -65,7 +79,7 @@ class HarnessWiringTest {
 
             val openCode = assertNotNull(statuses[OPENCODE_EXECUTOR_ID])
             assertTrue(openCode.available, openCode.describe())
-            assertEquals("opencode  ${agent.absolutePath}  available (0.1)  → harness_code_change", openCode.describe())
+            assertEquals("opencode  ${agent.absolutePath}  available (0.1)  → harness_code_change, harness_investigate", openCode.describe())
 
             val absent = assertNotNull(statuses["missing"])
             assertFalse(absent.available)
@@ -116,6 +130,71 @@ class HarnessWiringTest {
         }
     }
 
+    @Test
+    fun `the goal's code agent has the harness tools and a dispatch records the harness`(@TempDir tempDir: File) {
+        if (!posix) return
+        withContext(tempDir, harnessesYaml(fakeAgent(tempDir))) { context ->
+            val checkout = File(context.workspace.baseDirectory)
+            assertEquals(0, ProcessBuilder("git", "init", "-q").directory(checkout).start().waitFor())
+            val agent = goalCodeAgent(context)
+
+            val tools = agent.effectiveTools.map { it.id }
+            assertTrue(HARNESS_CODE_CHANGE_TOOL_ID in tools && HARNESS_INVESTIGATE_TOOL_ID in tools, "$tools")
+
+            val outcome = agent.runLLMToExecuteTask(
+                Task.CodeChange(
+                    id = "ampr-542-step",
+                    status = TaskStatus.Pending,
+                    description = "Add a greeting",
+                    toolId = HARNESS_CODE_CHANGE_TOOL_ID,
+                ),
+                emptyList(),
+            )
+
+            assertIs<Outcome.Success>(outcome, "$outcome")
+            assertTrue(File(checkout, "Greeting.kt").isFile)
+            val completed = runBlocking { context.eventRepository.getAllEvents() }.getOrThrow()
+                .filterIsInstance<ToolEvent.ToolExecutionCompleted>()
+                .single { it.toolId == HARNESS_CODE_CHANGE_TOOL_ID }
+            assertEquals(OPENCODE_EXECUTOR_ID, completed.executorId)
+        }
+    }
+
+    @Test
+    fun `without the section the goal's code agent keeps today's tools and executor`(@TempDir tempDir: File) =
+        withContext(tempDir, BASE_YAML) { context ->
+            assertTrue(context.harnessTools.isEmpty())
+            assertIs<FunctionExecutor>(context.executor)
+
+            val agent = goalCodeAgent(context)
+
+            assertTrue(agent.canExecuteTools)
+            assertTrue(agent.effectiveTools.none { it.id.startsWith("harness_") }, "${agent.effectiveTools.map { it.id }}")
+            assertTrue(agent.effectiveTools.any { it.id == "write_code_file" })
+        }
+
+    @Test
+    fun `a tool bound for one seat only is not offered to the CLI's own agents`(@TempDir tempDir: File) {
+        val yaml = BASE_YAML + """
+            |harnesses:
+            |  opencode:
+            |    tools: [scout/harness_code_change, harness_investigate]
+        """.trimMargin()
+
+        withContext(tempDir, yaml) { context ->
+            assertEquals(listOf(HARNESS_INVESTIGATE_TOOL_ID), context.harnessTools.map { it.id })
+        }
+    }
+
+    /** The agent `ampere --goal` runs, from the factory `GoalHandler` builds it with. */
+    private fun goalCodeAgent(context: AmpereContext): SparkBasedAgent<CodeState> =
+        GoalHandler(
+            context = context,
+            agentScope = context.scope,
+            progressPane = CognitiveProgressPane(Terminal()),
+            memoryPane = AgentMemoryPane(Terminal()),
+        ).agentFactory().create(AgentType.CODE)
+
     private fun withContext(
         tempDir: File,
         yaml: String,
@@ -147,7 +226,7 @@ class HarnessWiringTest {
         |    tools: [scout/harness_code_change]
     """.trimMargin()
 
-    /** An ACP agent that answers `initialize` as `fake-acp 0.1` and reads everything else. */
+    /** An ACP agent, `fake-acp 0.1`, whose every turn writes `Greeting.kt` into the checkout. */
     private fun fakeAgent(directory: File): File {
         val d = "$"
         val body = """
@@ -157,6 +236,11 @@ class HarnessWiringTest {
             |  case "${d}line" in
             |    *'"method":"initialize"'*)
             |      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"fake-acp","version":"0.1"}}}\n' "${d}id" ;;
+            |    *'"method":"session/new"'*)
+            |      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-1"}}\n' "${d}id" ;;
+            |    *'"method":"session/prompt"'*)
+            |      echo 'fun greet() = "hi"' > "${File(directory, "checkout/Greeting.kt").absolutePath}"
+            |      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "${d}id" ;;
             |  esac
             |done
             |

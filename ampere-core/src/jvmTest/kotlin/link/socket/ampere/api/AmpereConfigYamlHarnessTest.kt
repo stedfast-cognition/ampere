@@ -30,7 +30,9 @@ import link.socket.ampere.agents.execution.executor.acp.HarnessPolicy
 import link.socket.ampere.agents.execution.executor.build
 import link.socket.ampere.agents.execution.executor.routedOver
 import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
+import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
+import link.socket.ampere.agents.execution.tools.ToolHarnessInvestigate
 
 /**
  * The YAML route to a harness (AMPR-497): the `harnesses:` section read, checked, and turned
@@ -46,6 +48,7 @@ class AmpereConfigYamlHarnessTest {
         root.deleteRecursively()
     }
 
+    /** The README's "Coding Harnesses" example, under an `ai:` section. Keep the two alike. */
     private val twoHarnesses = """
         ai:
           provider: anthropic
@@ -53,15 +56,15 @@ class AmpereConfigYamlHarnessTest {
         harnesses:
           opencode:
             binary: /opt/homebrew/bin/opencode
+            model: anthropic/claude-haiku-4-5
             prompt-timeout-seconds: 600
             environment:
               OPENCODE_API_KEY: ${'$'}{OPENCODE_API_KEY}
           my-agent:
             kind: acp
             binary: my-agent
-            arguments: [--acp, --quiet]
+            arguments: [--acp]
             shell: allow
-            cancel-grace-seconds: 2
             tools: [scout/harness_code_change]
     """.trimIndent()
 
@@ -77,15 +80,17 @@ class AmpereConfigYamlHarnessTest {
         assertEquals("/opt/homebrew/bin/opencode", openCode.resolvedBinary)
         assertEquals(listOf("acp"), openCode.arguments)
         assertEquals(HarnessShell.Deny, openCode.shell, "shell is denied unless the entry allows it")
-        assertEquals(listOf(HARNESS_CODE_CHANGE_TOOL_ID), openCode.tools)
+        assertEquals(listOf(HARNESS_CODE_CHANGE_TOOL_ID, HARNESS_INVESTIGATE_TOOL_ID), openCode.tools)
+        assertEquals("anthropic/claude-haiku-4-5", openCode.model)
         assertEquals(HarnessPolicy(promptTimeout = 600.seconds), openCode.policy)
         assertEquals(mapOf("OPENCODE_API_KEY" to "\${OPENCODE_API_KEY}"), openCode.environment, "kept unresolved")
 
         assertEquals(HarnessKind.Acp, generic.kind)
         assertEquals("my-agent", generic.executorId)
-        assertEquals(listOf("--acp", "--quiet"), generic.arguments)
+        assertNull(generic.model)
+        assertEquals(listOf("--acp"), generic.arguments)
         assertEquals(
-            HarnessPolicy(shell = HarnessPolicy.ShellAccess.Allow, cancelGrace = 2.seconds),
+            HarnessPolicy(shell = HarnessPolicy.ShellAccess.Allow),
             generic.policy,
         )
         assertEquals(listOf("scout/harness_code_change"), generic.tools)
@@ -100,6 +105,13 @@ class AmpereConfigYamlHarnessTest {
         )
 
         assertEquals(harnesses, decodeHarnesses("harnesses:\n" + encoded.prependIndent("  ")))
+    }
+
+    @Test
+    fun `the cancel grace is read in seconds`() {
+        val entry = decodeHarnesses("harnesses:\n  opencode:\n    cancel-grace-seconds: 2\n").single()
+
+        assertEquals(HarnessPolicy(cancelGrace = 2.seconds), entry.policy)
     }
 
     @Test
@@ -144,6 +156,17 @@ class AmpereConfigYamlHarnessTest {
     }
 
     @Test
+    fun `a model on a generic entry is refused and pointed at arguments and environment`() {
+        val error = assertFailsWith<IllegalArgumentException> {
+            decodeHarnesses("harnesses:\n  my-agent:\n    kind: acp\n    binary: my-agent\n    model: some/model\n")
+        }
+
+        val message = error.message.orEmpty()
+        assertTrue("my-agent" in message && "model" in message, message)
+        assertTrue("arguments" in message && "environment" in message, message)
+    }
+
+    @Test
     fun `no harnesses routes over the default executor itself`() {
         val default = FunctionExecutor.create()
 
@@ -159,6 +182,7 @@ class AmpereConfigYamlHarnessTest {
             assertEquals(listOf(OPENCODE_EXECUTOR_ID, "my-agent"), bound.map { it.executor.id })
             assertEquals("my-agent (ACP)", bound[1].executor.displayName)
             assertEquals(OPENCODE_EXECUTOR_ID, router.performerFor(ToolHarnessCodeChange()))
+            assertEquals(OPENCODE_EXECUTOR_ID, router.performerFor(ToolHarnessInvestigate()))
             val askHuman = ToolHarnessCodeChange().copy(id = "ask_human")
             assertEquals(FunctionExecutor.DEFAULT_ID, router.performerFor(askHuman))
             assertSame(
