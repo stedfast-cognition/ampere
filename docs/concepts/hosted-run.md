@@ -516,6 +516,16 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     `RunResult.outcome`. A refusal a retry can help (a rate limit) is typed in the same places
     and changes nothing else: the failure is an ordinary one (invariant 17), a refused PLAN
     still gets its fallback step, and `RunResult.refusal` stays null.
+32. **A seat opens on its charter, or else on its role's instructions — never both**
+    (AMPR-552). The first spark of a seat is its `HostedAgent.charter` (`Charter:<role>`).
+    For a seat whose charter is null or blank it is the text the host's `prompts` function
+    resolves `RoleConfig.instructions` to, as `Instructions:<PromptRef.key>`, so the
+    `SparkAppliedEvent` names the version that ran. A reference that resolves to null or to
+    blank text adds nothing. The spark carries no frontmatter, so it changes no seat's tools.
+    `open` and `resume` both resolve before anything is registered, claimed or built, so a
+    resolver that throws strands no hold. Of the rest of a `RoleConfig`, the run reads `id`,
+    `tools` and `execution` (recorded on the plan's steps, not routed on); it does not read
+    `title` or `reviews`.
 
 ## How it composes
 
@@ -523,11 +533,11 @@ that loop, moved into Ampere, so the consumer can delete its copy.
 val roster = RosterConfig(
     host = RoleId("planner"),
     roles = listOf(
-        RoleConfig(id = RoleId("planner"), title = "Planner", instructions = plannerPrompt),
+        RoleConfig(id = RoleId("planner"), title = "Planner", instructions = RosterPrompts.PLANNER),
         RoleConfig(
             id = RoleId("scout"),
             title = "Scout",
-            instructions = scoutPrompt,
+            instructions = PromptRef("acme.scout", 1),   // not in the bundled catalogue
             tools = setOf("web_search"),
         ),
     ),
@@ -539,13 +549,14 @@ val run = ampere.runs!!.open(
         RoleId("planner") to HostedAgent(
             id = "seat-planner",
             role = RoleId("planner"),
-            sparks = listOf(Spark.fromMarkdown("planner", plannerSparkBody)),
+            // No charter, so this seat opens on RosterPrompts.PLANNER's text, then its sparks.
+            sparks = listOf(Spark.fromMarkdown("Consumer:house-rules", houseRules)),
             aiConfiguration = sonnet,
             upstreamLlmClient = myProxy,
             memory = myStore,
             recallScopes = setOf("uploader", "runbooks"),
         ),
-        RoleId("scout") to HostedAgent(/* … */),
+        RoleId("scout") to HostedAgent(charter = scoutPromptText, /* … */),
     ),
     goal = Task.Step(id = "goal-1", status = TaskStatus.Pending, description = "Find the retry policy"),
     tools = setOf(webSearchTool),
@@ -568,6 +579,21 @@ try {
 `HostedRun` is a `CoroutineContext.Element`, so a consumer can carry the run in its own
 context (`withContext(run) { … }`) and read it back as `coroutineContext[HostedRun]`.
 The run does not put itself there — where it is visible is the caller's decision.
+
+`AmpereInstance.runs` resolves `instructions` through the bundled `RosterPrompts` and
+nothing else, which is why the scout above is given its text as a `charter`. A host composed
+by hand takes the consumer's own catalogue, and then the reference is enough:
+
+```kotlin
+val host = rosterRunHost(
+    createEventApi = env::createEventApi,
+    agentScope = scope,
+    prompts = { ref -> myPrompts[ref] ?: RosterPrompts.text(ref) },   // null adds nothing
+)
+```
+
+`prompts = { null }` resolves nothing for any seat, which is what every host did before
+AMPR-552.
 
 ## What RECALL reads, and where it goes
 
@@ -601,7 +627,8 @@ The prompt section is rendered once, at the end of RECALL, and set on every seat
 sits behind the seat's charter and sparks and ahead of the current phase's sections and
 the task (AMPR-524), so what RECALL found does not change the front of a seat's prompt:
 PERCEIVE, which runs before RECALL, and every call after it open with the same bytes, and
-a provider can cache them. The charter is the seat's first spark rather than
+a provider can cache them. The charter (or, without one, the role's
+instructions, invariant 32) is the seat's first spark rather than
 `buildSystemPrompt`'s `preamble`, so it still precedes every role spark. See
 [SparkSystem](spark-system.md) for the whole order:
 
@@ -635,7 +662,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | Type | Role |
 |------|------|
 | `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
-| `HostedAgent` | Who fills a seat: id, role, sparks, charter, `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies), `outputBudgets: OutputBudgets` — the output caps of this seat's own PERCEIVE, PLAN, LEARN and reasoning-step calls, 500 / 1,000 / 1,000 / 4,000 by default (AMPR-546) |
+| `HostedAgent` | Who fills a seat: id, role, sparks, charter (overrides the role's `instructions`, invariant 32), `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies), `outputBudgets: OutputBudgets` — the output caps of this seat's own PERCEIVE, PLAN, LEARN and reasoning-step calls, 500 / 1,000 / 1,000 / 4,000 by default (AMPR-546) |
 | `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`. `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
 | `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17) |
 | `RunRule` | `rule: Rule`, `hardness: Hardness`, `origin: String` — one consumer rule every step of the run is admitted against (AMPR-512). `origin` (`"principal"`, `"group"`, an Arc id) is carried, never interpreted, and not on the record: `StepAdmitted` names the rule by `Breaker.ruleName`. `Breaker.canEvaluate(rule)` says which kinds `open` accepts |
@@ -655,7 +682,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `HoldResolution` | How a person settled a hold: `Completed(details)` — the consumer performed the action, and `details` becomes the held step's result — or `Declined(reason)`, also used for an expired hold |
 | `HeldRunUnavailableException` | `resume` could not take the run up: `why` is `NoStore`, `NotHeld`, `StillOpen` or `AlreadyClaimed`. Thrown before anything is built or published |
 | `RunObservation` | What OBSERVE hands the verifier's Probes: run id, goal, cycle, prior results |
-| `rosterRunHost(...)` | The shipped implementation, for composing without an `AmpereInstance`. `heldRuns: HeldRunStore? = null` is where a held run is recorded; null records nothing. `goalBranch: ((AgentEventApi) -> GoalBranch)? = null` builds the Goal branch a run lives on over the host seat's door (invariant 27); null touches no branch. `field: FieldService? = null` is the Field a run may observe when its policy asks (invariant 28); null reads nothing whatever the policy says |
+| `rosterRunHost(...)` | The shipped implementation, for composing without an `AmpereInstance`. `heldRuns: HeldRunStore? = null` is where a held run is recorded; null records nothing. `goalBranch: ((AgentEventApi) -> GoalBranch)? = null` builds the Goal branch a run lives on over the host seat's door (invariant 27); null touches no branch. `field: FieldService? = null` is the Field a run may observe when its policy asks (invariant 28); null reads nothing whatever the policy says. `prompts: (PromptRef) -> String? = RosterPrompts::text` says what a role's `instructions` are, for a seat with no charter (invariant 32) |
 | `HeldRun` / `HeldRunStore` | The durable record of a held run and its store: `hold`, `get`, `list` (→ `HeldRunSummary`), `claim` (→ `HeldRunClaim`: `Claimed`, `NotHeld`, `AlreadyClaimed`), `delete`. `SqlDelightHeldRunStore` and `InMemoryHeldRunStore`. A run that holds writes it; `RunHost.resume` claims it |
 
 `Ampere.fromEnvironment` exposes one as `AmpereInstance.runs`, and `agentScope` is
@@ -730,6 +757,12 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
 
 ## Anti-patterns
 
+- **Putting the same text in a role's `instructions` and in one of its seat's `sparks`.** The
+  run stacks both, so the text reaches every prompt of the seat twice. Only a `charter`
+  replaces the instructions; a spark is added after them (AMPR-552).
+- **Expecting a `PromptRef` of your own to resolve on `AmpereInstance.runs`.** That host has the
+  bundled catalogue only, and a reference it does not know adds nothing and raises nothing.
+  Pass the text as `charter`, or compose with `rosterRunHost(prompts = …)`.
 - **Setting `HostedAgent.outputBudgets` to limit what a run spends.** A budget caps the reply of
   one call and is counted nowhere; a run that must stop at a spend has `RunPolicy.quotas`
   (invariant 19). The two are apart on purpose (AMPR-546): a quota ends a run, a budget shapes

@@ -42,8 +42,11 @@ import link.socket.ampere.roster.RoleId
  *   when its role declares it (AMPR-400). `Spark.fromMarkdown` (AMPR-392) is how a
  *   consumer turns its own `.spark.md` catalog into these.
  * @property charter What this seat is for, in words, stacked as its first spark: behind
- *   the cognitive-context header and ahead of every one of [sparks]. Null declares none
- *   and the prompt is exactly what [sparks] build.
+ *   the cognitive-context header and ahead of every one of [sparks]. It replaces the role's
+ *   [RoleConfig.instructions][link.socket.ampere.roster.RoleConfig.instructions]; the two
+ *   are never both stacked. Null or blank declares none: the seat then opens on those
+ *   instructions when its host can resolve them (`rosterRunHost(prompts = …)`, AMPR-552),
+ *   and when it cannot the prompt is exactly what [sparks] build.
  * @property aiConfiguration The provider and model this seat's calls default to. A
  *   [cognitiveRelay] overrides it per call; the seat's
  *   [RoleConfig.execution][link.socket.ampere.roster.RoleConfig.execution] reaches

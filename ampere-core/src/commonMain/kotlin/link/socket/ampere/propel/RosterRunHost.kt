@@ -27,9 +27,11 @@ import link.socket.ampere.agents.execution.tools.ToolId
 import link.socket.ampere.api.AmpereExperimentalApi
 import link.socket.ampere.api.service.FieldService
 import link.socket.ampere.goal.GoalBranch
+import link.socket.ampere.roster.PromptRef
 import link.socket.ampere.roster.RoleConfig
 import link.socket.ampere.roster.RoleId
 import link.socket.ampere.roster.Roster
+import link.socket.ampere.roster.RosterPrompts
 import link.socket.ampere.roster.SeatTool
 
 /**
@@ -53,6 +55,7 @@ internal class RosterRunHost(
     private val heldRuns: HeldRunStore? = null,
     private val goalBranch: ((AgentEventApi) -> GoalBranch)? = null,
     private val field: FieldService? = null,
+    private val prompts: (PromptRef) -> String? = RosterPrompts::text,
 ) : RunHost {
 
     /**
@@ -80,12 +83,13 @@ internal class RosterRunHost(
         workspace: ExecutionWorkspace?,
     ): HostedRun {
         validate(roster, seats, policy, runId)
+        val openings = openingSparks(roster, seats)
 
         val id = runId ?: generateUUID("hosted-run", roster.host.value)
         register(id)
 
         val run = try {
-            val built = buildSeats(id, roster, seats, tools, workspace)
+            val built = buildSeats(id, roster, seats, openings, tools, workspace)
             RosterHostedRun(
                 runId = id,
                 roster = roster,
@@ -135,6 +139,9 @@ internal class RosterRunHost(
         workspace: ExecutionWorkspace?,
     ): HostedRun {
         validate(roster, seats, policy, runId)
+        // The consumer's resolver runs here, ahead of the claim: a claim is never undone, so a
+        // resolver that throws has to do it while the record is still there to resume.
+        val openings = openingSparks(roster, seats)
         val store = heldRuns ?: throw HeldRunUnavailableException(runId, HeldRunUnavailableException.Why.NoStore)
         if (!tryRegister(runId)) throw HeldRunUnavailableException(runId, HeldRunUnavailableException.Why.StillOpen)
 
@@ -164,7 +171,7 @@ internal class RosterRunHost(
         // that held without a checkout is given — and otherwise the one the run held in.
         val carriedOn = workspace ?: record.workspace
         val run = try {
-            val built = buildSeats(runId, roster, seats, tools, carriedOn)
+            val built = buildSeats(runId, roster, seats, openings, tools, carriedOn)
             RosterHostedRun(
                 runId = runId,
                 roster = roster,
@@ -232,11 +239,28 @@ internal class RosterRunHost(
         }
     }
 
+    /**
+     * What each seat is told first, by role (AMPR-552): its [HostedAgent.charter], or — for a
+     * seat with none — the text [prompts] resolves its role's [RoleConfig.instructions] to.
+     *
+     * Never both: the charter is the consumer's override. A role absent from the answer is a
+     * seat with no charter whose reference resolved to nothing, and it opens on its own sparks.
+     */
+    private fun openingSparks(roster: Roster, seats: Map<RoleId, HostedAgent>): Map<RoleId, Spark> =
+        buildMap {
+            seats.forEach { (role, descriptor) ->
+                val opening = descriptor.charterSpark()
+                    ?: roster.byId(role)?.instructions?.let { ref -> instructionsSpark(ref, prompts(ref)) }
+                opening?.let { put(role, it) }
+            }
+        }
+
     /** Every seat of a run, built under [runId], each pinned to the run's [workspace]. */
     private fun buildSeats(
         runId: RunId,
         roster: Roster,
         seats: Map<RoleId, HostedAgent>,
+        openings: Map<RoleId, Spark>,
         tools: Set<Tool<*>>,
         workspace: ExecutionWorkspace?,
     ): Map<RoleId, HostedSeat> = seats.mapValues { (role, descriptor) ->
@@ -244,6 +268,7 @@ internal class RosterRunHost(
             runId = runId,
             descriptor = descriptor,
             config = requireNotNull(roster.byId(role)) { "role '${role.value}' is not on the roster" },
+            opening = openings[role],
             tools = tools,
             isHost = role == roster.host,
             workspace = workspace,
@@ -448,10 +473,11 @@ internal class RosterRunHost(
      * for one, because two seats of one run naming two checkouts is a split nothing could
      * reconcile.
      *
-     * [HostedAgent.charter] is stacked as the seat's first spark rather than passed as
-     * a prompt preamble: `AutonomousAgent.currentSystemPrompt` builds from the stack
-     * alone, and a charter that is a spark is also a charter that is on the record as
-     * a `SparkAppliedEvent` — what a seat was told is part of why it did what it did.
+     * [opening] — the seat's charter, or its role's instructions when it has none (see
+     * [openingSparks]) — is stacked as the seat's first spark rather than passed as a
+     * prompt preamble: `AutonomousAgent.currentSystemPrompt` builds from the stack alone,
+     * and an opening that is a spark is also one that is on the record as a
+     * `SparkAppliedEvent` — what a seat was told is part of why it did what it did.
      *
      * The host seat's PERCEIVE renders the default context and then the "# World" section
      * (AMPR-480, row N10), read off a [PerceivedWorld] the run fills before PERCEIVE — a seat
@@ -464,6 +490,7 @@ internal class RosterRunHost(
         runId: RunId,
         descriptor: HostedAgent,
         config: RoleConfig,
+        opening: Spark?,
         tools: Set<Tool<*>>,
         isHost: Boolean,
         workspace: ExecutionWorkspace?,
@@ -517,7 +544,7 @@ internal class RosterRunHost(
             _perceptionContextBuilder = perceptionContextBuilder,
         )
 
-        descriptor.charterSpark()?.let { agent.spark<SparkBasedAgent<AgentState>>(it) }
+        opening?.let { agent.spark<SparkBasedAgent<AgentState>>(it) }
         descriptor.sparks.forEach { agent.spark<SparkBasedAgent<AgentState>>(it) }
 
         return HostedSeat(
@@ -615,4 +642,15 @@ private fun <C : ExecutionContext> withId(tool: FunctionTool<C>, id: ToolId): Fu
 private fun HostedAgent.charterSpark(): Spark? =
     charter?.takeIf { it.isNotBlank() }?.let { body ->
         Spark.fromMarkdown(id = "Charter:${role.value}", body = body)
+    }
+
+/**
+ * The [text] that [ref] resolved to as a spark, or null when it resolved to nothing (AMPR-552).
+ *
+ * Named by the reference's own key, so the seat's `SparkAppliedEvent` says which version of
+ * the prompt ran. No frontmatter, so it asks for no tool and withdraws none.
+ */
+private fun instructionsSpark(ref: PromptRef, text: String?): Spark? =
+    text?.takeIf { it.isNotBlank() }?.let { body ->
+        Spark.fromMarkdown(id = "Instructions:${ref.key}", body = body)
     }

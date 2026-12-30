@@ -11,7 +11,12 @@ import link.socket.ampere.probe.ProbeId
  *
  * @property id The role's identity; also its sender id in a Room.
  * @property title The word the user sees.
- * @property instructions The versioned prompt this role runs under.
+ * @property instructions The versioned prompt this role runs under. A reference, not text:
+ *   a hosted run resolves it through the `prompts` its host was given
+ *   ([rosterRunHost][link.socket.ampere.propel.rosterRunHost], the bundled [RosterPrompts]
+ *   by default) and stacks the text as the seat's first spark (AMPR-552). It does so only
+ *   for a seat with no [HostedAgent.charter][link.socket.ampere.propel.HostedAgent.charter],
+ *   which overrides it, and a reference that resolves to nothing adds nothing.
  * @property tools Tool ids the role may dispatch. Ids a consumer binds (a search
  *   plug, a calendar plug) are declared here even when Ampere ships no tool by that
  *   id, the way the role sparks already declare `web_search`; the roster states

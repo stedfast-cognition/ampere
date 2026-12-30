@@ -88,8 +88,9 @@ brackets four:
   Field moved (AMPR-487), and under `EveryCycle` every later cycle does (AMPR-483).
   `Off`, the default, perceives the memory cell alone, as before, and the default
   cadence re-enters at OBSERVE as before. Its brackets carry the cycle they belong to
-  (`CognitivePhaseEvent.cycle`, AMPR-487). See *Where it lives* and
-  [HostedRun](hosted-run.md).
+  (`CognitivePhaseEvent.cycle`, AMPR-487). Every seat's prompt opens on its charter, or
+  on its role's `RoleConfig.instructions` when it has none and the host can resolve them
+  (AMPR-552). See *Where it lives* and [HostedRun](hosted-run.md).
 
 ### One loop: what the Arc and a hosted run share
 
