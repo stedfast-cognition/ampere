@@ -775,6 +775,10 @@ open class SparkBasedAgent<S : AgentState>(
      * [description] is passed beside it because only those two carry one
      * (AMPR-410).
      *
+     * The ticket states what the plan is for (AMPR-541): its description is [parentTask]'s
+     * text and its title that text's first line. The step's own text is `instructions`. A
+     * parent with no text of its own leaves the ticket naming it by id, over the step's text.
+     *
      * `internal` because [dispatchPlanStep] builds each tool step's request through it
      * (AMPR-442). It reads the seat's pinned workspace and live file-access scope, which
      * are the agent's to know.
@@ -785,10 +789,11 @@ open class SparkBasedAgent<S : AgentState>(
         parentTask: Task,
         priorResults: List<StepOutcome>,
     ): ExecutionRequest<*> {
+        val parentText = parentTask.planStepDescription?.trim()?.ifEmpty { null }
         val ticket = link.socket.ampere.agents.events.tickets.Ticket(
             id = "spark-task-${parentTask.id}",
-            title = parentTask.id,
-            description = description,
+            title = parentText?.lineSequence()?.first()?.trimEnd() ?: parentTask.id,
+            description = parentText ?: description,
             type = link.socket.ampere.agents.events.tickets.TicketType.TASK,
             priority = link.socket.ampere.agents.events.tickets.TicketPriority.LOW,
             status = link.socket.ampere.agents.domain.status.TicketStatus.InProgress,

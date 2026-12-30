@@ -11,7 +11,7 @@ import link.socket.ampere.agents.environment.EnvironmentFileOperation
 /**
  * What an agent streams, as the executor reports it (AMPR-492, D3): edits become `Writing`
  * once per path, other tool calls become `Analyzing`, a plan becomes `Planning`, and the
- * agent's words accumulate for the outcome.
+ * agent's closing message is kept for the outcome.
  */
 class HarnessTurnTest {
 
@@ -19,6 +19,9 @@ class HarnessTurnTest {
     private val epoch = Instant.fromEpochSeconds(0)
 
     private fun turn() = HarnessTurn(executorId = "fake-acp", fence = fence, now = { epoch })
+
+    private fun HarnessTurn.say(text: String) =
+        collect(SessionUpdate.AgentMessageChunk(content = ContentBlock.text(text)))
 
     private fun edit(id: String, path: String) = SessionUpdate.ToolCall(
         toolCallId = id,
@@ -134,6 +137,57 @@ class HarnessTurnTest {
         assertEquals("[pending] read the tests; fix the bug", strategy)
         assertTrue(chunk1.isEmpty() && chunk2.isEmpty() && other.isEmpty())
         assertEquals("Fixed the bug.", turn.finalMessage)
+    }
+
+    @Test
+    fun `the final message is what the agent said after its last tool call`() {
+        val turn = turn()
+
+        turn.say("I'll look for the greeting first.")
+        turn.collect(SessionUpdate.ToolCall(toolCallId = "c1", title = "Search", kind = ToolKind.SEARCH))
+        turn.say("Found it. ")
+        turn.collect(edit("c2", "/work/src/A.kt"))
+        turn.say("Fixed ")
+        turn.say("the greeting.")
+
+        assertEquals("Fixed the greeting.", turn.finalMessage)
+    }
+
+    @Test
+    fun `a turn that says nothing after its last tool call keeps the last thing it said before it`() {
+        val turn = turn()
+
+        turn.say("Reading the tests.")
+        turn.collect(SessionUpdate.ToolCall(toolCallId = "c1", title = "Read", kind = ToolKind.READ))
+        turn.say("Adding the greeting now.")
+        turn.collect(edit("c2", "/work/src/A.kt"))
+        turn.collect(edit("c3", "/work/src/B.kt"))
+        turn.say("\n")
+
+        assertEquals("Adding the greeting now.", turn.finalMessage)
+    }
+
+    @Test
+    fun `progress on a call already seen does not cut the message it arrives in`() {
+        val turn = turn()
+
+        turn.collect(edit("c1", "/work/src/A.kt"))
+        turn.say("Fixed ")
+        turn.collect(SessionUpdate.ToolCallUpdate(toolCallId = "c1", status = ToolCallStatus.COMPLETED))
+        turn.say("the greeting.")
+
+        assertEquals("Fixed the greeting.", turn.finalMessage)
+    }
+
+    @Test
+    fun `a call first seen through an update ends the message before it`() {
+        val turn = turn()
+
+        turn.say("Looking.")
+        turn.collect(SessionUpdate.ToolCallUpdate(toolCallId = "c1", kind = ToolKind.READ))
+        turn.say("It reads well.")
+
+        assertEquals("It reads well.", turn.finalMessage)
     }
 
     @Test
