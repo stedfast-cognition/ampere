@@ -53,6 +53,23 @@ internal object TokenUsageExtractor {
             it.cacheReadInputTokens != null || it.cacheWriteInputTokens != null
         }
 
+    /**
+     * The `usage` object of a reply from Anthropic's Messages API (AMPR-563).
+     *
+     * Its `input_tokens` leaves out what was read from and written to the prompt
+     * cache, so both counts are added to it: [TokenUsage.inputTokens] is all input.
+     */
+    fun fromAnthropicUsageObject(usage: JsonObject): TokenUsage {
+        val cacheRead = usage.count("cache_read_input_tokens")
+        val cacheWrite = usage.count("cache_creation_input_tokens")
+        return TokenUsage(
+            inputTokens = usage.count("input_tokens")?.let { it + (cacheRead ?: 0) + (cacheWrite ?: 0) },
+            outputTokens = usage.count("output_tokens"),
+            cacheReadInputTokens = cacheRead,
+            cacheWriteInputTokens = cacheWrite,
+        )
+    }
+
     fun fromResponseMetaInfo(metaInfo: ResponseMetaInfo?): TokenUsage = metaInfo?.let {
         TokenUsage(
             inputTokens = it.inputTokensCount,

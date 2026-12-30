@@ -7,6 +7,7 @@ import link.socket.ampere.agents.domain.cognition.SystemPrompt
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
+import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
 import link.socket.ampere.domain.ai.provider.ProviderId
 
 /**
@@ -15,8 +16,8 @@ import link.socket.ampere.domain.ai.provider.ProviderId
  * `UpstreamLlmClient` is the call-origination boundary between Ampere's
  * reasoning layer and the actual network round-trip to an LLM provider.
  * Embedded consumers (e.g. the Socket client) implement this to route LLM
- * calls through their own backend proxy instead of calling the per-provider
- * OpenAI-compatible client directly.
+ * calls through their own backend proxy instead of calling the provider
+ * directly.
  *
  * ## Relationship to existing seams
  *
@@ -230,33 +231,71 @@ data class UpstreamCompletion(
 )
 
 /**
- * Bundled [UpstreamLlmClient] that routes calls through the per-provider
- * `OpenAI` client constructed by
- * [link.socket.ampere.domain.ai.provider.AIProvider].
+ * Bundled [UpstreamLlmClient] that calls each provider directly: prompt content
+ * leaves the device straight to the provider's endpoint. It is **not** wired in
+ * by default: callers that want it must name it (AMPR-236).
  *
- * Using it is byte-equivalent to the pre-seam direct
- * `provider.client.chatCompletion(request)` call — prompt content leaves the
- * device straight to the provider's endpoint. It is **not** wired in by
- * default: callers that want it must name it (AMPR-236).
+ * How a call travels depends on its route:
  *
- * The openai-client's response type has no place for cached-input counts, so
- * [callDetailed] also reads them off the response body and reports them in
- * [ServedBy.usage] (AMPR-521). A response that names none reports no
+ * - **Anthropic** goes to the Messages API through
+ *   [AnthropicMessagesUpstreamLlmClient] (AMPR-563), which is what lets an effort
+ *   and a cache breakpoint reach a Claude model. The request is translated, not
+ *   sent as it is, and one that offers tools or holds an image is refused.
+ * - **Every other provider** goes through the `OpenAI` client constructed by
+ *   [link.socket.ampere.domain.ai.provider.AIProvider], byte-equivalent to a
+ *   direct `provider.client.chatCompletion(request)` call.
+ *
+ * The openai-client's response type has no place for cached-input counts, so on
+ * its routes [callDetailed] also reads them off the response body and reports
+ * them in [ServedBy.usage] (AMPR-521). A response that names none reports no
  * [ServedBy] at all.
  */
 @AmpereStableApi
-object BundledUpstreamLlmClient : UpstreamLlmClient {
+object BundledUpstreamLlmClient : UpstreamLlmClient by BundledTransport()
+
+/**
+ * What [BundledUpstreamLlmClient] is, with the Anthropic side open to a test.
+ *
+ * @param createAnthropic Called once, on the first Anthropic call.
+ */
+internal class BundledTransport(
+    createAnthropic: () -> UpstreamLlmClient = { AnthropicMessagesUpstreamLlmClient() },
+) : UpstreamLlmClient {
+
+    private val anthropic: UpstreamLlmClient by lazy(createAnthropic)
+
     override suspend fun call(
         request: ChatCompletionRequest,
         configuration: AIConfiguration,
-    ): ChatCompletion = configuration.provider.client.chatCompletion(request)
+    ): ChatCompletion {
+        val provider = configuration.provider
+        return if (provider.id == AIProvider_Anthropic.id) {
+            anthropic.call(request, configuration)
+        } else {
+            provider.client.chatCompletion(request)
+        }
+    }
+
+    override suspend fun callWithPromptBoundary(
+        request: ChatCompletionRequest,
+        configuration: AIConfiguration,
+        systemPrompt: SystemPrompt,
+    ): UpstreamCompletion = if (configuration.provider.id == AIProvider_Anthropic.id) {
+        anthropic.callWithPromptBoundary(request, configuration, systemPrompt)
+    } else {
+        // The openai-client has nowhere to put a breakpoint.
+        callDetailed(request, configuration)
+    }
 
     override suspend fun callDetailed(
         request: ChatCompletionRequest,
         configuration: AIConfiguration,
     ): UpstreamCompletion {
+        val provider = configuration.provider
+        if (provider.id == AIProvider_Anthropic.id) return anthropic.callDetailed(request, configuration)
+
         val capture = CachedUsageCapture()
-        val completion = withContext(capture) { call(request, configuration) }
+        val completion = withContext(capture) { provider.client.chatCompletion(request) }
         val served = capture.usage?.let { usage ->
             // Read after the call: a configuration with backups decides which of
             // its configurations answers when its provider is read.

@@ -7,8 +7,10 @@ import link.socket.ampere.domain.ai.model.AIModelFeatures.ThinkingLevel
 
 /**
  * The `reasoning_effort` one call sends, for a model that takes one from Ampere
- * (AMPR-488): Gemini 3 and later, and OpenAI's GPT-5.5, GPT-5.6 and GPT-6
- * (AMPR-501), which all default to `medium`.
+ * (AMPR-488): Gemini 3 and later; OpenAI's GPT-5.5, GPT-5.6 and GPT-6
+ * (AMPR-501), which all default to `medium`; and the Claude 5 models (AMPR-563),
+ * where Opus 5.6, Sonnet 5.6, Opus 5.5 and Haiku 5.5 default to `medium` and the
+ * rest to `high`.
  *
  * A thinking model's output cap includes its thought tokens. Gemini 3 and later
  * think by default (at `medium` on 3.8 Flash and Gemini 4 Carbon, at `high` on 3.1
@@ -21,7 +23,12 @@ import link.socket.ampere.domain.ai.model.AIModelFeatures.ThinkingLevel
  * thinking a short structured answer does not need, and moves every call's cost
  * and latency rather than only the calls that were truncated. Google's
  * OpenAI-compatible endpoint maps `reasoning_effort` onto `thinking_level`;
- * OpenAI's Chat Completions takes it as is.
+ * OpenAI's Chat Completions takes it as is; Anthropic's Messages API calls it
+ * `output_config.effort` and spells the levels the same way.
+ *
+ * The effort follows the call, so two phases of one agent can differ in it. On
+ * Claude a changed effort can invalidate the cached prompt, on some models the
+ * system prompt with it.
  *
  * `none` is never sent. OpenAI documents Chat Completions function calling on
  * GPT-5.5 onward only at effort `none`, so a `tools` request to those models
@@ -69,7 +76,7 @@ internal object ReasoningEffortPolicy {
         return minOf(asked, affordableLevel(maxTokens)).takeIf { it != ThinkingLevel.MINIMAL }
     }
 
-    /** The wire value of [level]: `reasoning_effort` spells the levels in lower case. */
+    /** The wire value of [level]: every provider spells the levels in lower case. */
     fun wireValue(level: ThinkingLevel): String = level.name.lowercase()
 
     private fun askedLevel(routingContext: RoutingContext?): ThinkingLevel? =

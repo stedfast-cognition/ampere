@@ -289,8 +289,9 @@ It promises three things (AMPR-525):
   it gets, and one whose `activePromptProvider` returned a bare string.
 
 It is a hint, not an instruction. It does not say the prompt is worth caching, or long
-enough for a provider to cache, and Ampere sets no cache marker. A transport that ignores
-it sends what it always sent.
+enough for a provider to cache. Whether to set a cache marker, and how, is the transport's
+decision: `AnthropicMessagesUpstreamLlmClient` sets one after `stable` (AMPR-563). A transport
+that ignores the boundary sends what it always sent.
 
 `SparkStack.buildSystemPrompt(currentPhase, preamble)` renders a trimmed
 `preamble` plus a `---` separator ahead of the cognitive-context header, so a

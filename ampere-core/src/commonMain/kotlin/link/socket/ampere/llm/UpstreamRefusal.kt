@@ -53,9 +53,9 @@ data class UpstreamRefusal(
  * }
  * ```
  *
- * The transports Ampere ships need no wrapping: `OpenRouterUpstreamLlmClient` throws this,
- * and the API exceptions of the client behind [BundledUpstreamLlmClient] are read by
- * status.
+ * The transports Ampere ships need no wrapping: `OpenRouterUpstreamLlmClient` and
+ * `AnthropicMessagesUpstreamLlmClient` throw this, and the API exceptions of the
+ * openai-client behind [BundledUpstreamLlmClient]'s other routes are read by status.
  */
 @AmpereStableApi
 open class UpstreamRefusedException(
@@ -76,7 +76,7 @@ internal fun Throwable.upstreamRefusal(): UpstreamRefusal? =
                 is UpstreamRefusedException -> failure.refusal
                 is OpenAIAPIException -> refusalForStatus(
                     status = failure.statusCode,
-                    // Anthropic's compatible endpoint names the error in `type` and gives no `code`.
+                    // Some compatible endpoints name the error in `type` and give no `code`.
                     code = failure.error.detail?.let { it.code ?: it.type },
                 )
                 else -> null
