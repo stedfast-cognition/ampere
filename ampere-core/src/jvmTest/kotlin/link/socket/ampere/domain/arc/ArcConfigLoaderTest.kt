@@ -2,6 +2,7 @@ package link.socket.ampere.domain.arc
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
@@ -401,6 +402,28 @@ class ArcConfigLoaderTest {
     }
 
     @Test
+    fun `merge takes the override's instructions when set and keeps the base's when not`() {
+        fun arc(instructions: String?) =
+            ArcConfig(name = "test", agents = listOf(ArcAgentConfig(role = "Code", instructions = instructions)))
+
+        fun merged(override: String?) =
+            ArcConfigLoader.merge(arc("base"), arc(override)).agents.single().instructions
+
+        assertEquals("override", merged("override"))
+        assertEquals("base", merged(null))
+    }
+
+    @Test
+    fun `merge refuses two agents with one role instead of dropping one`() {
+        val override = ArcConfig(
+            name = "startup-saas",
+            agents = listOf(ArcAgentConfig(role = "code"), ArcAgentConfig(role = "Code", sparks = listOf("kotlin"))),
+        )
+
+        assertFailsWith<IllegalArgumentException> { ArcConfigLoader.load(override) }
+    }
+
+    @Test
     fun `merge with identical configs is a fixed point`() {
         // Guards against a new ArcConfig/ArcAgentConfig field being dropped by merge:
         // merging a fully-populated config with itself must return it unchanged.
@@ -413,6 +436,7 @@ class ArcConfigLoaderTest {
                     sparks = listOf("x"),
                     minimumRung = CapabilityRung.TWO,
                     execution = ExecutionAssignment(model = "m", effort = EffortLevel.LOW),
+                    instructions = "i",
                 ),
             ),
             orchestration = OrchestrationConfig(type = OrchestrationType.SEQUENTIAL, order = listOf("custom")),

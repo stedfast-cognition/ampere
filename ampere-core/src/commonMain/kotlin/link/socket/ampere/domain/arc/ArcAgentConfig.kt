@@ -49,6 +49,14 @@ data class ArcAgentConfig(
      * check here and never routes the role to another one.
      */
     val execution: ExecutionAssignment? = null,
+    /**
+     * What this role is told, in words (AMPR-559): the text that tells apart two roles that
+     * share a role spark, as `code` and `qa` do. Null, the default, says nothing.
+     *
+     * Read only when the Arc runs as a hosted run, where it is the first thing on the role's
+     * seat ([rolePrompts]). An [AmpereRuntime] run does not read it.
+     */
+    val instructions: String? = null,
 ) {
     init {
         requireArcFloor(minimumRung) { "Arc step '$role'" }

@@ -58,11 +58,15 @@ object ArcConfigLoader {
      * - concurrency: user override if non-default, otherwise base
      * - agents: merge by role, combining sparks
      * - an agent's execution: user override if set, taken whole, otherwise base
+     * - an agent's instructions: user override's text if set, otherwise base
      * - minimumRung: the stricter of base and override, so an override can raise
      *   a floor but never lower it (AMPR-360)
      *
      * Built from `base.copy(...)` so a field added to [ArcConfig] without a merge
      * rule keeps the base value instead of silently resetting to its default.
+     *
+     * @throws IllegalArgumentException if either side declares two agents with one role.
+     *   Agents are merged by role, so one of the two would otherwise vanish (AMPR-559).
      */
     fun merge(base: ArcConfig, override: ArcConfig): ArcConfig {
         return base.copy(
@@ -82,6 +86,8 @@ object ArcConfigLoader {
         baseAgents: List<ArcAgentConfig>,
         overrideAgents: List<ArcAgentConfig>,
     ): List<ArcAgentConfig> {
+        requireDistinctRoles(baseAgents)
+        requireDistinctRoles(overrideAgents)
         val baseByRole = baseAgents.associateBy { it.role.lowercase() }
         val overrideByRole = overrideAgents.associateBy { it.role.lowercase() }
 
@@ -107,6 +113,7 @@ object ArcConfigLoader {
             sparks = mergedSparks,
             minimumRung = stricterFloor(base.minimumRung, override.minimumRung),
             execution = override.execution ?: base.execution,
+            instructions = override.instructions ?: base.instructions,
         )
     }
 

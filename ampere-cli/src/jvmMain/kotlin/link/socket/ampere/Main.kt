@@ -167,6 +167,7 @@ fun main(args: Array<String>) {
                 TaskCommand(api.tickets),
                 IssuesCommand(),
                 RespondCommand(),
+                RunCommand({ context }),
                 WorkCommand { context },
                 ReconcileCommand({ context }),
                 DispatchCommand({ context }),
