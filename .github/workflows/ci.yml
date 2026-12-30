@@ -354,21 +354,25 @@ jobs:
           path: ~/.gradle/wrapper/dists
           key: gradle-dist-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
 
-      # ~/.konan holds the Kotlin/Native toolchain *and* the gSTATIC compiler caches. The test
-      # binary's bucket and the framework's are different, so each job keeps its own entry —
-      # `konan-kotlin-` here, `konan-swift-` in the bridge job. The job name is the *first*
-      # segment so that neither job's prefix can match the other's entries.
+      # ~/.konan holds the Kotlin/Native toolchain *and* the gSTATIC compiler caches: every iOS
+      # dependency, precompiled. Each job keeps its own entry, `konan-kotlin-` here and
+      # `konan-swift-` in the bridge job.
       #
-      # The second restore-key, `konan-<os>-ios-`, is the bucket the pre-split single job wrote:
-      # it holds both the test binary's and the framework's caches, so it is a correct superset
-      # for either job and a warm start until main has written the per-job entries. New keys
-      # never start with that prefix, so it can only ever match the old entries; once those age
-      # out of the cache it is a clean miss and can be deleted.
+      # A bucket without those static caches is worse than no bucket: every run rebuilds them (a
+      # 5-12m link instead of 1-2m) and, on an exact key hit, never saves the result. A run that
+      # starts without a toolchain writes exactly such a bucket unless the toolchain is installed
+      # first; .github/scripts/konan-cache.sh has the mechanism. Hence, on main, "Install" below
+      # before the build and "Check" before the save.
       #
-      # Do NOT add a restore-key broader than those two. AMPR-253 added a cross-job
-      # "konan-<os>-" key and the bridge job restored the test job's bucket instead: the framework
-      # link went 323s (no cache) -> 1208s (wrong bucket) -> 138s (right bucket). A mismatched
-      # Konan cache is far worse than none, so a clean miss is the good failure mode here.
+      # `v2` retired the static-cache-less entries saved on 2026-12-22. They stay reachable through
+      # the last restore-key because their toolchain is good, which makes the first v2 run on main
+      # a repair. Once main has saved v2 entries that line can go. Change these keys together with
+      # konan-cache-keepalive.yml, which stops GitHub evicting the entries after 7 idle days.
+      #
+      # AMPR-253 blamed a slow bridge job on restoring the test job's bucket: 323s with no cache,
+      # 1208s with that bucket, 138s after. That is the pattern of a bucket with no static caches
+      # (none / rebuild all / reuse), not of the other job's: the framework link reuses the test
+      # link's caches as they are.
       #
       # Keyed on gradle.properties (which carries kotlin.version) and NOT on the module build
       # files. Hashing those would rotate the key on every dependency edit and have main write a
@@ -385,10 +389,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.konan
-          key: konan-kotlin-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
+          key: konan-kotlin-v2-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
           restore-keys: |
+            konan-kotlin-v2-${{ runner.os }}-ios-
             konan-kotlin-${{ runner.os }}-ios-
-            konan-${{ runner.os }}-ios-
 
       - name: Create local.properties
         run: |
@@ -398,18 +402,30 @@ jobs:
           openai_api_key=placeholder
           EOF
 
-      # 15 minutes, not 25: the step's observed range is 6-9m, and the one time it hung (a main
-      # run in October 2026) it sat at the 25m limit. A hang should cost a quarter hour.
+      # Main only, because only main can save what this makes the build do. A cold PR run is quicker
+      # without the static caches (~5m link) than building a set it has to throw away (~10m).
+      - name: Install the Kotlin/Native toolchain if missing
+        if: github.ref == 'refs/heads/main'
+        timeout-minutes: 10
+        run: .github/scripts/konan-cache.sh provision
+
+      # The step takes 3-5m with a good Konan bucket. The limit is set by the run that rebuilds one:
+      # 12-15m, and if it times out nothing is saved and the next run starts over.
       - name: Run iOS simulator tests
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: ./gradlew :ampere-core:iosSimulatorArm64Test
 
+      - name: Check the Konan bucket is worth saving
+        id: konan-bucket
+        if: steps.konan-cache.outputs.cache-hit != 'true'
+        run: .github/scripts/konan-cache.sh check
+
       - name: Save Kotlin/Native toolchain
-        if: github.ref == 'refs/heads/main' && steps.konan-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.konan-bucket.outputs.complete == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.konan
-          key: konan-kotlin-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
+          key: konan-kotlin-v2-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
 
   ios-swift-bridge:
     name: iOS Swift Bridge Tests (macos, JDK 21)
@@ -458,24 +474,23 @@ jobs:
           path: ~/.gradle/wrapper/dists
           key: gradle-dist-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
 
-      # This job's own ~/.konan bucket: the framework's gSTATIC caches, not the test binary's.
-      # See ios-kotlin-tests for the key discipline and for what the second restore-key is. A
-      # cold miss here is expensive: with no toolchain and no caches the framework link inside
-      # xcodebuild measured 15m against ~5m warm.
+      # This job's own ~/.konan bucket. See ios-kotlin-tests for the keys, the restore-keys and what
+      # makes a bucket worth having. It matters more here: this build's median is ~22m on a bucket
+      # with no static caches against 6-10m on a good one.
       #
       # AMPR-244 once had to revert caching ~/.konan on the bridge job because a Gradle step in
       # this job ran concurrently with Xcode's nested Gradle and the two raced on Konan's
-      # inter-process lock. There is no other Gradle invocation in this job now — xcodebuild's is
-      # the only one — so the lock has one holder.
+      # inter-process lock. The install step below is a Gradle call too, but it has finished before
+      # xcodebuild starts, so the lock still has one holder at a time. Keep it that way.
       - name: Restore Kotlin/Native toolchain
         id: konan-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.konan
-          key: konan-swift-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
+          key: konan-swift-v2-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
           restore-keys: |
+            konan-swift-v2-${{ runner.os }}-ios-
             konan-swift-${{ runner.os }}-ios-
-            konan-${{ runner.os }}-ios-
 
       - name: Create local.properties
         run: |
@@ -484,6 +499,12 @@ jobs:
           google_api_key=placeholder
           openai_api_key=placeholder
           EOF
+
+      # Main only, and before xcodebuild; see ios-kotlin-tests.
+      - name: Install the Kotlin/Native toolchain if missing
+        if: github.ref == 'refs/heads/main'
+        timeout-minutes: 10
+        run: .github/scripts/konan-cache.sh provision
 
       # There used to be a "Link Kotlin framework" step here running
       # :ampere-core:linkDebugFrameworkIosSimulatorArm64 up front, on the premise that xcodebuild's
@@ -526,12 +547,17 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
+      - name: Check the Konan bucket is worth saving
+        id: konan-bucket
+        if: steps.konan-cache.outputs.cache-hit != 'true'
+        run: .github/scripts/konan-cache.sh check
+
       - name: Save Kotlin/Native toolchain
-        if: github.ref == 'refs/heads/main' && steps.konan-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.konan-bucket.outputs.complete == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.konan
-          key: konan-swift-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
+          key: konan-swift-v2-${{ runner.os }}-ios-${{ hashFiles('gradle.properties') }}
 
   # Kept as a separate aggregate job under its original name because that name is the required
   # status check on main. The iOS work is two jobs again, but branch protection still looks for

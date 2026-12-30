@@ -175,7 +175,7 @@ least 15 were red because `main` was, and 9 were infrastructure.
 | `Could not GET 'https://repo.maven.apache.org/…'. Received status code 429` | Maven Central rate limiting | Infrastructure. Re-run the job once |
 | `JVM Lint + Build`: `has timed out after 20 minutes`, last task `:ampere-core:compileProductionExecutableKotlinWasmJs`, no `FAILED` | The wasm production build stalling, seen on `main` too | Infrastructure. Re-run once; if it repeats, ask |
 | `ArcTraceProjectionTest … within target budget FAILED` | A 300 ms timing budget missed on a loaded runner | Infrastructure. Re-run once; don't widen the budget |
-| `'Run iOS simulator tests' has timed out after 25 minutes` after `linkDebugTestIosSimulatorArm64` | A slow or stuck native link | Infrastructure. Re-run once (macOS is scarce) |
+| `'Run iOS simulator tests' has timed out after 30 minutes` after `linkDebugTestIosSimulatorArm64` | A slow or stuck native link. If the job's Konan restore logs well under 400 MB, its bucket has lost the static caches (`.github/scripts/konan-cache.sh`) | Infrastructure. Re-run once (macOS is scarce); if the bucket is the small one, ask |
 | `xcodebuild: error: Unable to find a device matching the provided destination specifier` | The simulator choice doesn't match the runner image | Infrastructure. Re-run once; if it repeats, ask |
 
 No runner, billing or zero-step failure has happened here yet. If `pr-checks.sh` prints
