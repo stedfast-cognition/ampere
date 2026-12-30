@@ -6,7 +6,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/execution/dispatch/DispatchRecord.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/domain/event/SupervisorEvent.kt
 related: [CancellationAddress, EventSerialBus, StartupReconciliation]
-last_verified: 2026-10-31
+last_verified: 2026-12-29
 ---
 
 # DispatchJournal
@@ -16,7 +16,7 @@ last_verified: 2026-10-31
 The supervisor's claim-record journal: an append-only local file, one per supervisor
 instance, holding one `DispatchRecord` per phase a dispatch reaches
 (`{ticketId, supervisorInstanceId, worktreePath, branchName, phase, recordedAt,
-agentAddress, mergeRequestUrl, gate}`) and optionally ending in a terminal marker. A read
+agentAddress, mergeRequestUrl, gate, run}`) and optionally ending in a terminal marker. A read
 gives back the records, which marker is there if any, and every line that could not
 be parsed. It stores facts; it decides nothing.
 
@@ -51,7 +51,12 @@ to mean "nothing is owed" and its absence has to mean "assume everything is".
   starts, one as each gate command starts — its `agentAddress` is then the *gate's*
   process group, so a crash mid-gate leaves the reconciliation pass the build to stop —
   and one as each gate settles, carrying a `GateRecord` (gate id, outcome, exit code,
-  duration, attempt) in `gate`. Never a command's output.
+  duration, attempt) in `gate`. Never a command's output. Each agent run, first or
+  repair, writes two `AGENT_RUNNING` records carrying an `AgentRunRecord` in `run`
+  (AMPR-534): attempt, model and effort before the launch, then the same plus turns,
+  token usage, duration and `messageFile` when it stops. Numbers and a path, never what
+  the agent wrote; no other phase carries `run`, so read a run from the entries, not
+  from `latestPerDispatch()`.
 - `agents/execution/dispatch/DispatchJournal.kt` (JVM) — `open`, `append`,
   `markCleanShutdown`, `markReconciled`, `readAll`, `scanAll`, plus `JournalRead`
   (`entries`, `cleanShutdownAt`, `reconciliation`, `quarantined`,

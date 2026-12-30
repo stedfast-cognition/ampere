@@ -1,9 +1,11 @@
 package link.socket.ampere.agents.execution.dispatch
 
+import kotlin.math.roundToLong
 import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 import link.socket.ampere.agents.execution.process.CancellationAddress
 import link.socket.ampere.agents.execution.verify.GateRecord
+import link.socket.ampere.api.model.TokenUsage
 
 /**
  * One claim record: what a supervisor had done about one dispatch, at one moment.
@@ -46,6 +48,8 @@ import link.socket.ampere.agents.execution.verify.GateRecord
  *   reached a reviewable artifact from work that has to be redone.
  * @property gate One verification gate's result, on the [DispatchPhase.VERIFYING]
  *   record written when that gate settled (AMPR-309). Null on every other record.
+ * @property run One agent run, on its two [DispatchPhase.AGENT_RUNNING] records: what it
+ *   was launched with, then what it reported (AMPR-534). Null on every other record.
  */
 @Serializable
 data class DispatchRecord(
@@ -58,7 +62,53 @@ data class DispatchRecord(
     val agentAddress: CancellationAddress? = null,
     val mergeRequestUrl: String? = null,
     val gate: GateRecord? = null,
+    val run: AgentRunRecord? = null,
 )
+
+/**
+ * One agent run of a dispatch, as the journal keeps it (AMPR-534): numbers and names,
+ * never what the agent wrote.
+ *
+ * The record written before the launch carries [attempt], [model] and [effort]. The one
+ * written when the run stops repeats them and adds the rest, each null when the agent
+ * did not report it — a run that was killed usually reports nothing.
+ *
+ * @property attempt 0 for the first run, n for the n-th repair.
+ * @property model The model the run was launched with.
+ * @property effort The reasoning effort the run was launched with.
+ * @property usage Tokens and cost as the agent reported them; Ampere prices nothing here.
+ * @property messageFile Absolute path of the file holding the agent's closing message,
+ *   on the supervisor host. Set only on the record written when the run stops.
+ */
+@Serializable
+data class AgentRunRecord(
+    val attempt: Int,
+    val model: String,
+    val effort: String,
+    val turns: Int? = null,
+    val usage: TokenUsage? = null,
+    val durationMillis: Long? = null,
+    val messageFile: String? = null,
+) {
+    companion object {
+
+        /**
+         * A run's reported spend on one line, e.g. `12 turns, 48210 in / 913 out, $0.4210`,
+         * or null when nothing was reported.
+         */
+        fun describeSpend(turns: Int?, usage: TokenUsage?): String? = listOfNotNull(
+            turns?.let { "$it turn${if (it == 1) "" else "s"}" },
+            usage?.takeIf { it.inputTokens != null || it.outputTokens != null }
+                ?.let { "${it.inputTokens ?: "?"} in / ${it.outputTokens ?: "?"} out" },
+            usage?.estimatedCost?.let { cost ->
+                val scaled = (cost * COST_SCALE).roundToLong()
+                "$${scaled / COST_SCALE}.${(scaled % COST_SCALE).toString().padStart(4, '0')}"
+            },
+        ).takeIf { it.isNotEmpty() }?.joinToString()
+
+        private const val COST_SCALE = 10_000L
+    }
+}
 
 /**
  * How far one dispatch has got through the supervisor's dispatch loop.
@@ -74,7 +124,11 @@ enum class DispatchPhase {
     /** The git worktree and branch exist. */
     WORKTREE_CREATED,
 
-    /** The agent subprocess is running and may be writing to the worktree. */
+    /**
+     * The agent subprocess is running and may be writing to the worktree. Two records per
+     * run, each carrying [DispatchRecord.run]: one before the agent starts, and one when it
+     * stops, just before the dispatch moves on.
+     */
     AGENT_RUNNING,
 
     /**

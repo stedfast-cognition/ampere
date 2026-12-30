@@ -106,7 +106,7 @@ interface SwitchboardListener {
     fun onSettled(ticketId: String, phase: DispatchPhase?, detail: String) {}
     fun onGateSettled(ticketId: String, attempt: Int, result: GateResult) {}
     fun onVerified(ticketId: String, attempt: Int, report: VerificationReport) {}
-    fun onRepairing(ticketId: String, attempt: Int, address: CancellationAddress) {}
+    fun onRepairing(ticketId: String, attempt: Int, model: ModelChoice, address: CancellationAddress) {}
 
     companion object {
         val NONE: SwitchboardListener = object : SwitchboardListener {}
@@ -155,7 +155,9 @@ data class SwitchboardReport(
  *    with the group's address *before* the agent runs: it is held at a gate until the
  *    record is on disk ([GatedAgent]).
  * 6. **Leave it alone until it stops** ([RunSupervisor]), with one automated kill: ten
- *    silent minutes terminates the group and escalates.
+ *    silent minutes terminates the group and escalates. Journal a second
+ *    `AGENT_RUNNING` with what the run reported about itself ([AgentRunResult]), which
+ *    is recorded and never acted on.
  *
  * Then it settles the dispatch. A clean exit with a merge request open for the branch
  * goes to the Breaker (AMPR-309): the repository's own verification gates run in the
@@ -260,6 +262,10 @@ class Switchboard(
 
         /** Repair runs launched so far; also the attempt number of the next verification. */
         @Volatile var repairs: Int = 0
+
+        /** The run about to start, or running: what it is launched with. */
+        fun launchRecord(): AgentRunRecord =
+            AgentRunRecord(attempt = repairs, model = model.model, effort = model.effort)
     }
 
     /**
@@ -481,7 +487,8 @@ class Switchboard(
         dispatch.agent = gated
 
         // The address goes to disk while the agent is still held at the gate.
-        if (!advance(dispatch, DispatchPhase.AGENT_RUNNING, agentAddress = gated.grouped.address)) {
+        val launched = dispatch.launchRecord()
+        if (!advance(dispatch, DispatchPhase.AGENT_RUNNING, agentAddress = gated.grouped.address, run = launched)) {
             abandon(dispatch, "the journal could not record the agent's process group")
             return false
         }
@@ -519,13 +526,18 @@ class Switchboard(
         var gated = first
         try {
             while (true) {
-                val observed = supervisor.supervise(gated.grouped, logFile(dispatch)) { stopping }
+                val log = logFile(dispatch)
+                // A repair run appends to the first run's log, so its result is read from here on.
+                val logStart = withContext(Dispatchers.IO) { if (Files.exists(log)) Files.size(log) else 0L }
+                val observed = supervisor.supervise(gated.grouped, log) { stopping }
                 val run = if (observed.stop == AgentStop.SHUTDOWN) {
                     observed.copy(termination = dispatch.shutdownTermination ?: observed.termination)
                 } else {
                     observed
                 }
-                listener.onStopped(dispatch.id, run)
+                val result = readResult(dispatch, log, logStart)
+                val record = recordStopped(dispatch, result)
+                listener.onStopped(dispatch.id, run.copy(result = result))
                 publish(
                     SupervisorEvent.AgentRunStopped(
                         eventId = idGenerator(),
@@ -537,8 +549,15 @@ class Switchboard(
                         exitCode = run.exitCode,
                         processGroupId = gated.grouped.address.processGroupId,
                         termination = run.termination,
+                        attempt = record.attempt,
+                        model = record.model,
+                        effort = record.effort,
+                        turns = record.turns,
+                        usage = record.usage,
+                        durationMillis = record.durationMillis,
                     ),
                 )
+                // Settled from the run as observed: what the agent reported is not passed on.
                 gated = withContext(NonCancellable) { settle(dispatch, run) } ?: break
             }
         } catch (e: CancellationException) {
@@ -549,6 +568,42 @@ class Switchboard(
             owed[dispatch.id] = "supervising the run failed: ${e.describe()}"
             note("supervising ${dispatch.id} failed; its group was terminated and it is owed: ${e.describe()}")
         }
+    }
+
+    /** What the stopped run reported about itself, or null. A reader's failure is noted, never thrown. */
+    private suspend fun readResult(dispatch: Dispatch, log: Path, from: Long): AgentRunResult? {
+        val reader = launcher.resultReader ?: return null
+        return runCatching { withContext(Dispatchers.IO) { reader.read(log, from) } }.getOrElse { error ->
+            note("could not read the run result for ${dispatch.id}: ${error.describe()}")
+            null
+        }
+    }
+
+    /**
+     * Journal a run that stopped, with what it reported, and write its closing message to
+     * a file. Record-keeping only: when either write fails the failure is noted and the
+     * dispatch is settled all the same.
+     */
+    private suspend fun recordStopped(dispatch: Dispatch, result: AgentRunResult?): AgentRunRecord {
+        val launched = dispatch.launchRecord()
+        val messageFile = result?.finalMessage?.let { message ->
+            val file = messageFile(dispatch, launched.attempt)
+            runCatching { withContext(Dispatchers.IO) { Files.writeString(file, message) } }.fold(
+                onSuccess = { file.toString() },
+                onFailure = { error ->
+                    note("could not write the closing message of ${dispatch.id}: ${error.describe()}")
+                    null
+                },
+            )
+        }
+        val record = launched.copy(
+            turns = result?.turns,
+            usage = result?.usage,
+            durationMillis = result?.durationMillis,
+            messageFile = messageFile,
+        )
+        advance(dispatch, DispatchPhase.AGENT_RUNNING, run = record)
+        return record
     }
 
     /**
@@ -789,7 +844,8 @@ class Switchboard(
             return null
         }
         dispatch.agent = gated
-        if (!advance(dispatch, DispatchPhase.AGENT_RUNNING, agentAddress = gated.grouped.address)) {
+        val launched = dispatch.launchRecord()
+        if (!advance(dispatch, DispatchPhase.AGENT_RUNNING, agentAddress = gated.grouped.address, run = launched)) {
             withContext(Dispatchers.IO) { gated.grouped.terminate(config.shutdownGrace) }
             active.remove(dispatch.id)
             owed[dispatch.id] = "the journal could not record the repair run's process group"
@@ -800,7 +856,7 @@ class Switchboard(
             if (stopping) Result.success(false) else runCatching { gated.release() }.map { true }
         }
         if (opened.getOrDefault(false)) {
-            listener.onRepairing(dispatch.id, attempt, gated.grouped.address)
+            listener.onRepairing(dispatch.id, attempt, launch.model, gated.grouped.address)
             return gated
         }
         opened.exceptionOrNull()?.let { error ->
@@ -913,6 +969,7 @@ class Switchboard(
         agentAddress: CancellationAddress? = null,
         mergeRequestUrl: String? = null,
         gate: GateRecord? = null,
+        run: AgentRunRecord? = null,
     ): Boolean = append(
         dispatch,
         dispatch.record.copy(
@@ -921,6 +978,7 @@ class Switchboard(
             agentAddress = agentAddress ?: dispatch.record.agentAddress,
             mergeRequestUrl = mergeRequestUrl ?: dispatch.record.mergeRequestUrl,
             gate = gate,
+            run = run,
         ),
     )
 
@@ -960,6 +1018,9 @@ class Switchboard(
 
     private fun logFile(dispatch: Dispatch): Path =
         config.logDirectory.resolve(instanceId).resolve("${dispatch.plan.path.fileName}.log")
+
+    private fun messageFile(dispatch: Dispatch, attempt: Int): Path =
+        logFile(dispatch).resolveSibling("${dispatch.plan.path.fileName}.attempt-$attempt.message.md")
 
     private fun verificationLogs(dispatch: Dispatch, attempt: Int): Path =
         config.logDirectory.resolve(instanceId)

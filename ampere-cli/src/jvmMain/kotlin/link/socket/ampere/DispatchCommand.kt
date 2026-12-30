@@ -25,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import link.socket.ampere.agents.execution.dispatch.AgentLaunchSpec
 import link.socket.ampere.agents.execution.dispatch.AgentLauncher
 import link.socket.ampere.agents.execution.dispatch.AgentRun
+import link.socket.ampere.agents.execution.dispatch.AgentRunRecord
 import link.socket.ampere.agents.execution.dispatch.AgentStop
 import link.socket.ampere.agents.execution.dispatch.DispatchJournal
 import link.socket.ampere.agents.execution.dispatch.DispatchPhase
@@ -295,7 +296,8 @@ class DispatchCommand(
                 AgentStop.SILENCED -> "silent past the limit; group ${run.termination?.name ?: "?"}"
                 AgentStop.SHUTDOWN -> "stopped by shutdown; group ${run.termination?.name ?: "?"}"
             }
-            terminal.println("  ■ ${bold(ticketId)} $how")
+            val spend = AgentRunRecord.describeSpend(run.result?.turns, run.result?.usage)
+            terminal.println("  ■ ${bold(ticketId)} $how${spend?.let { dim(" ($it)") } ?: ""}")
         }
 
         override fun onGateSettled(ticketId: String, attempt: Int, result: GateResult) {
@@ -319,9 +321,9 @@ class DispatchCommand(
             terminal.println("  ◆ ${bold(ticketId)} verification attempt $attempt: $colored")
         }
 
-        override fun onRepairing(ticketId: String, attempt: Int, address: CancellationAddress) {
+        override fun onRepairing(ticketId: String, attempt: Int, model: ModelChoice, address: CancellationAddress) {
             terminal.println(
-                yellow("  ↻ ") + bold(ticketId) + " repair attempt $attempt " +
+                yellow("  ↻ ") + bold(ticketId) + " repair attempt $attempt ${model.model}/${model.effort} " +
                     dim("(pgid ${address.processGroupId ?: "none"})"),
             )
         }

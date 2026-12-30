@@ -20,10 +20,13 @@ import link.socket.ampere.agents.execution.process.ProcessGroups
  *
  * @property environment Extra environment for the agent. The worktree pin
  *   ([AgentLauncher]) is applied after it, so nothing here can move the agent out.
+ * @property resultReader Reads the run's result back from its output, in the format this
+ *   command writes. Null when the command writes none that Ampere can read.
  */
 data class AgentLaunchSpec(
     val command: List<String>,
     val environment: Map<String, String> = emptyMap(),
+    val resultReader: AgentRunResultReader? = null,
 ) {
     init {
         require(command.isNotEmpty()) { "An agent launch command must not be empty" }
@@ -61,6 +64,7 @@ data class AgentLaunchSpec(
                 permissionMode,
                 "{prompt}",
             ),
+            resultReader = ClaudeCodeResultReader,
         )
     }
 }
@@ -140,6 +144,9 @@ class GatedAgent internal constructor(val grouped: GroupedProcess) {
  * prose: what failed and what is needed is in the report.
  */
 class AgentLauncher(private val spec: AgentLaunchSpec) {
+
+    /** How to read a launched run's result; see [AgentLaunchSpec.resultReader]. */
+    val resultReader: AgentRunResultReader? get() = spec.resultReader
 
     /** The kickoff prompt for [launch]. */
     fun prompt(launch: AgentLaunch): String =

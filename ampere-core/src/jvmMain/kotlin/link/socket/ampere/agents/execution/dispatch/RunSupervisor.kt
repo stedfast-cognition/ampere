@@ -28,11 +28,15 @@ import link.socket.ampere.agents.execution.process.TerminationOutcome
  *
  * @property exitCode The agent's exit status, or null when none could be read.
  * @property termination What the silence rule's stop did, when it fired.
+ * @property result What the agent reported about its own run, when its launch has a
+ *   reader and the log held a result. Filled in by the [Switchboard] after the run; the
+ *   supervisor never sets it, and no settlement reads it.
  */
 data class AgentRun(
     val stop: AgentStop,
     val exitCode: Int?,
     val termination: TerminationOutcome? = null,
+    val result: AgentRunResult? = null,
 )
 
 /**
