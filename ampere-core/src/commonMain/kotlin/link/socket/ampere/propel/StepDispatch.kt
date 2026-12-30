@@ -67,6 +67,10 @@ import link.socket.ampere.field.Rule
  * be admitted, and a step quota counts the ones admitted before it. Null admits as soon as it
  * is asked, which is every driver that runs one step at a time.
  *
+ * [loop] is set by a run whose policy lets a tool-less step call its seat's tools over several
+ * model turns (AMPR-556). The step is then admitted again before each later turn and before each
+ * call, by the same path. Null, which is every other driver, leaves it the one call it was.
+ *
  * Suspend-only, like everything in this package. The Arc path's blocking wrapper is the
  * agent's `runLLMToExecuteTask` lambda, outside this function. Nothing here blocks.
  */
@@ -77,6 +81,7 @@ internal suspend fun dispatchPlanStep(
     priorResults: List<StepOutcome>,
     runRules: List<Pair<Rule, Hardness>> = emptyList(),
     admissions: StepAdmissions? = null,
+    loop: StepLoopControls? = null,
 ): StepResult {
     if (step is Task.Blank) {
         return StepResult.success(
@@ -99,7 +104,11 @@ internal suspend fun dispatchPlanStep(
 
     if (toolId == null) {
         admit(agent, step, description, tool = null, rules = runRules, admissions = admissions)?.let { return it }
-        return agent.executeReasoningStep(step, description, parentTask, priorResults)
+        if (loop == null) return agent.executeReasoningStep(step, description, parentTask, priorResults)
+        return agent.executeAgenticStep(step, description, parentTask, priorResults, loop) { tool ->
+            val rules = tool?.let(Breaker::rulesFor).orEmpty() + runRules
+            admit(agent, step, description, tool, rules, admissions)
+        }
     }
 
     val dispatchable = agent.effectiveTools
@@ -196,6 +205,8 @@ internal class StepAdmissions {
  * as [TrippedRule]; an admission that could not be decided — a grant store that threw, a
  * run record that could not be read — fails closed. Both are critical, so the plan walk
  * stops on them.
+ *
+ * A looping step (AMPR-556) is admitted more than once, and leaves one record each time.
  *
  * Every decided admission goes on the record as a `PlanEvent.StepAdmitted` first, Pass and
  * Resist as well as Trip, through the seat's door under its run (AMPR-472, F33). Recording

@@ -24,6 +24,11 @@ import link.socket.ampere.roster.RoleId
  * over a quota by whatever its last admitted step spent; what a quota guarantees is that no
  * step *starts* once the limit is reached. A step at exactly the limit does not start.
  *
+ * A step that loops over its seat's tools ([StepLoop.Bounded], AMPR-556) is checked inside
+ * itself too: before each model turn after its first and before each tool call. So it can pass
+ * a quota by one turn or one call rather than by the whole step, and a quota reached part-way
+ * fails the step there.
+ *
  * **It stops steps, not the loop.** Once a run-wide quota is reached no further step runs,
  * but the calls around the steps can still be made: the cycle's goal question and LEARN,
  * where the policy has them, and one PLAN call for each cycle left under

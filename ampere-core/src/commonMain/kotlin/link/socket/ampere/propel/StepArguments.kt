@@ -169,21 +169,22 @@ internal class StepArgumentGate(
          * is asked again about whatever its strategy produces, shown as the
          * [Task.Step] it would be.
          */
-        fun forStep(step: Task, planGate: PlanGate): StepArgumentGate? = when (step) {
-            is Task.Step -> StepArgumentGate(step, planGate)
-            is Task.CodeChange -> StepArgumentGate(
-                Task.Step(
-                    id = step.id,
-                    status = step.status,
-                    description = step.description,
-                    toolId = step.toolId,
-                    assignedTo = step.assignedTo,
-                ),
-                planGate,
-            )
-            else -> null
-        }
+        fun forStep(step: Task, planGate: PlanGate): StepArgumentGate? =
+            step.asGateStep()?.let { StepArgumentGate(it, planGate) }
     }
+}
+
+/** This step as a [PlanGate] is shown it, or null for a kind of task that never reaches a tool. */
+internal fun Task.asGateStep(): Task.Step? = when (this) {
+    is Task.Step -> this
+    is Task.CodeChange -> Task.Step(
+        id = id,
+        status = status,
+        description = description,
+        toolId = toolId,
+        assignedTo = assignedTo,
+    )
+    else -> null
 }
 
 /** [plan] with step [stepId] now carrying [arguments], so `HostedRun.plan` shows what ran. */

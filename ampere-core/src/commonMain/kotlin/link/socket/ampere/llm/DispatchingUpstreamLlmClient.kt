@@ -218,6 +218,14 @@ class DispatchingUpstreamLlmClient(
         }
     }
 
+    /** The answer of the side [call] would pick (AMPR-556). A local model with no engine bound carries nothing. */
+    override suspend fun carriesTools(configuration: AIConfiguration): Boolean =
+        if (isLocalModel(configuration.model.name)) {
+            local?.carriesTools(configuration) == true
+        } else {
+            bundled.carriesTools(configuration)
+        }
+
     /**
      * Where [call] sends a request for [modelId]: [InferenceLocality.ON_DEVICE]
      * only when an engine is bound *and* the model's descriptor

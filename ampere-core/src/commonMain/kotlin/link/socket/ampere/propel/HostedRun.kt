@@ -90,7 +90,8 @@ interface HostedRun : CoroutineContext.Element {
      * - **An `External` step result handed on.** A step result whose
      *   [origin][StepOutcome.origin] is `External`, given to a later step's dispatch (its
      *   parameter prompt, or a reasoning step's own call), a later cycle's PLAN, or the
-     *   decision call OBSERVE asks after a cycle.
+     *   decision call OBSERVE asks after a cycle. A looping step's own tool result counts too
+     *   (AMPR-556): it raises this before the turn that shows it to the model.
      *
      * It is set *before* the call, so a tool reading `coroutineContext[HostedRun]` while its
      * step runs already sees it. It is read off the hand-over, not off the prompt bytes, so

@@ -33,6 +33,7 @@ import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepository
 import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.domain.outcome.originOfAll
 import link.socket.ampere.agents.domain.reasoning.AgentReasoning
+import link.socket.ampere.agents.domain.reasoning.ConversationRoute
 import link.socket.ampere.agents.domain.reasoning.Idea
 import link.socket.ampere.agents.domain.reasoning.Perception
 import link.socket.ampere.agents.domain.reasoning.Plan
@@ -52,6 +53,7 @@ import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.agents.execution.priorResultsSection
 import link.socket.ampere.agents.execution.request.ExecutionContext
 import link.socket.ampere.agents.execution.request.ExecutionRequest
+import link.socket.ampere.agents.execution.tools.FunctionTool
 import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.agents.execution.tools.planning.ToolPlanSteps
 import link.socket.ampere.domain.agent.bundled.AgentDefinition
@@ -67,10 +69,13 @@ import link.socket.ampere.llm.decide.UpstreamDecisionClient
 import link.socket.ampere.llm.upstreamRefusal
 import link.socket.ampere.plug.PlugManifest
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.propel.AgenticStep
 import link.socket.ampere.propel.Breaker
+import link.socket.ampere.propel.StepLoopControls
 import link.socket.ampere.propel.dispatchPlanStep
 import link.socket.ampere.roster.RoleConfig
 import link.socket.ampere.util.ioDispatcher
+import link.socket.ampere.util.logWith
 import link.socket.ampere.util.runBlockingCompat
 
 /**
@@ -673,6 +678,15 @@ open class SparkBasedAgent<S : AgentState>(
         description: String,
         parentTask: Task,
         priorResults: List<StepOutcome>,
+    ): StepResult = executeReasoningStep(step, description, parentTask, priorResults, route = null)
+
+    /** [executeReasoningStep] on a [route] that is already resolved, or on one of its own when null. */
+    private suspend fun executeReasoningStep(
+        step: Task,
+        description: String,
+        parentTask: Task,
+        priorResults: List<StepOutcome>,
+        route: ConversationRoute?,
     ): StepResult {
         val stepConfig: ReasoningStepConfig = agentConfiguration.cognitiveConfig.reasoningSteps
         if (!stepConfig.execute) {
@@ -683,11 +697,14 @@ open class SparkBasedAgent<S : AgentState>(
         }
 
         val text = try {
-            reasoning.callLLM(
-                prompt = buildReasoningStepPrompt(description, parentTask, priorResults),
-                phase = CognitivePhase.EXECUTE,
-                maxTokens = agentConfiguration.cognitiveConfig.outputBudgets.reasoningStep,
-            ).trim()
+            val prompt = buildReasoningStepPrompt(description, parentTask, priorResults)
+            val maxTokens = agentConfiguration.cognitiveConfig.outputBudgets.reasoningStep
+            val answer = if (route == null) {
+                reasoning.callLLM(prompt = prompt, phase = CognitivePhase.EXECUTE, maxTokens = maxTokens)
+            } else {
+                reasoning.answer(route, prompt, maxTokens)
+            }
+            answer.trim()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -723,7 +740,87 @@ open class SparkBasedAgent<S : AgentState>(
     }
 
     /**
+     * Carries out a step that nominated no tool over several model turns, with this seat's own
+     * tools (AMPR-556): [executeReasoningStep] for a run whose policy sets a
+     * [StepLoop.Bounded][link.socket.ampere.propel.StepLoop.Bounded].
+     *
+     * The turns are [AgenticStep]'s. This decides whether there can be any, and the step is
+     * one plain reasoning call when there cannot: reasoning steps are off, the seat has no
+     * tool to offer ([loopTools]), or its transport does not carry tools. The last is worth
+     * a warning, because the run asked for a loop and the seat could have had one.
+     *
+     * @param admit Asks the Breaker about the step again, before a later turn (null) or
+     *   before a call to a tool, and answers with the failure the step ends with on a trip.
+     */
+    internal suspend fun executeAgenticStep(
+        step: Task,
+        description: String,
+        parentTask: Task,
+        priorResults: List<StepOutcome>,
+        controls: StepLoopControls,
+        admit: suspend (Tool<*>?) -> StepResult?,
+    ): StepResult {
+        val tools = loopTools()
+        if (tools.isEmpty() || !agentConfiguration.cognitiveConfig.reasoningSteps.execute) {
+            return executeReasoningStep(step, description, parentTask, priorResults)
+        }
+
+        val prompt = buildReasoningStepPrompt(description, parentTask, priorResults, offersTools = true)
+        val maxTokens = agentConfiguration.cognitiveConfig.outputBudgets.reasoningStep
+        val route = try {
+            reasoning.openConversation(prompt, CognitivePhase.EXECUTE, maxTokens)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return StepResult.failure(
+                description = description,
+                error = "Step ${step.id} has no route to a model: ${e::class.simpleName}: ${e.message}",
+                isCritical = true,
+                refusal = e.upstreamRefusal(),
+            )
+        }
+        if (route == null || !route.carriesTools()) {
+            logWith("SparkBasedAgent").w {
+                "Step ${step.id} on '$id' runs as one model call: the run lets it loop over its tools, " +
+                    "and its transport does not carry tools (${route ?: "no transport"})"
+            }
+            return executeReasoningStep(step, description, parentTask, priorResults, route)
+        }
+
+        return AgenticStep(
+            step = step,
+            description = description,
+            opening = prompt,
+            route = route,
+            tools = tools,
+            reasoning = reasoning,
+            maxOutputTokens = maxTokens,
+            controls = controls,
+            request = buildPlanStepRequest(step, description, parentTask, priorResults),
+            priorOrigin = originOfAll(priorResults.map { it.origin }),
+            admit = admit,
+        ).run()
+    }
+
+    /**
+     * The tools a looping step offers its model (AMPR-556), by id: this seat's live
+     * [effectiveTools] that say what arguments they take. A tool with a parameter strategy,
+     * its own or one registered for its id, is left out, because the engine would have the
+     * strategy write the arguments over the ones the model gave. So is an MCP tool. Empty
+     * when nothing is bound to run a tool.
+     */
+    internal fun loopTools(): List<FunctionTool<*>> {
+        if (!canExecuteTools) return emptyList()
+        return effectiveTools.filterIsInstance<FunctionTool<*>>()
+            .filter { it.argumentSchema != null && it.parameterStrategy == null && !reasoning.hasStrategyFor(it.id) }
+            .sortedBy { it.id }
+    }
+
+    /**
      * The prompt one reasoning step is carried out with.
+     *
+     * [offersTools] is the opening of a step that may call this seat's tools (AMPR-556). It
+     * differs only in saying so.
      *
      * Names what the step was asked to do and — when there is a wider task to
      * name — what the plan it belongs to is for. The live path hands Execute
@@ -741,11 +838,18 @@ open class SparkBasedAgent<S : AgentState>(
         description: String,
         parentTask: Task,
         priorResults: List<StepOutcome>,
+        offersTools: Boolean = false,
     ): String = buildString {
         appendLine("You are carrying out one step of a plan that is already underway.")
         appendLine(
-            "This step nominates no tool, so it is yours to reason through: what you " +
-                "write is the step's result, and the steps after it are given it as context.",
+            if (offersTools) {
+                "How to carry this step out is yours to decide. Call the tools you are offered " +
+                    "when you need them, and stop calling them once you can answer: what you write " +
+                    "then is the step's result, and the steps after it are given it as context."
+            } else {
+                "This step nominates no tool, so it is yours to reason through: what you " +
+                    "write is the step's result, and the steps after it are given it as context."
+            },
         )
         appendLine()
         val taskDescription = parentTask.promptDescription()
@@ -828,9 +932,10 @@ open class SparkBasedAgent<S : AgentState>(
             // which is the only way a step can be parameterised from an earlier
             // step's result.
             priorResults = priorResults,
-            // AMPR-410: a step that already states its arguments is one of the two
-            // writers of `ExecutionRequest.arguments` (AMPR-411 is the other, via
-            // `SchemaParameterStrategy`). Copying them here rather than leaving them
+            // AMPR-410: a step that already states its arguments is one of the three
+            // writers of `ExecutionRequest.arguments` (AMPR-411 is another, via
+            // `SchemaParameterStrategy`, and a looping step's own calls are the third,
+            // AMPR-556). Copying them here rather than leaving them
             // on the step is what lets `ToolExecutionEngine` settle the call without a
             // parameter model call: it validates this one field against the tool's
             // schema and never looks at the task. Null when the step states none, which

@@ -8,6 +8,7 @@ import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.domain.ai.provider.AIProvider_OpenAI
 import link.socket.ampere.domain.ai.provider.ProviderId
 
 /**
@@ -176,6 +177,25 @@ interface UpstreamLlmClient {
         configuration: AIConfiguration,
         systemPrompt: SystemPrompt,
     ): UpstreamCompletion = callDetailed(request, configuration)
+
+    /**
+     * Whether a call under [configuration] reaches the model with its `tools`, `tool_choice`
+     * and tool messages, and comes back with the model's tool calls on the first choice's
+     * message (AMPR-556).
+     *
+     * [AgentLLMService][link.socket.ampere.agents.domain.reasoning.AgentLLMService] asks
+     * before it opens a conversation with tools. A transport that says no is never sent one:
+     * a step that would have looped runs as a single call, because a model told about tools
+     * its transport dropped may make their results up.
+     *
+     * The default is no, so **every existing implementation keeps getting the requests it got
+     * before.** Answer yes only for a route on which the whole exchange has been seen to
+     * work. A client that wraps another has to pass the question on.
+     *
+     * Suspends because a client that dispatches may have to look the model up.
+     */
+    @AmpereStableApi
+    suspend fun carriesTools(configuration: AIConfiguration): Boolean = false
 }
 
 /**
@@ -239,8 +259,8 @@ data class UpstreamCompletion(
  *
  * - **Anthropic** goes to the Messages API through
  *   [AnthropicMessagesUpstreamLlmClient] (AMPR-563), which is what lets an effort
- *   and a cache breakpoint reach a Claude model. The request is translated, not
- *   sent as it is, and one that offers tools or holds an image is refused.
+ *   and a cache breakpoint reach a Claude model. The request is translated, tools
+ *   included, not sent as it is, and one that holds an image is refused.
  * - **Every other provider** goes through the `OpenAI` client constructed by
  *   [link.socket.ampere.domain.ai.provider.AIProvider], byte-equivalent to a
  *   direct `provider.client.chatCompletion(request)` call.
@@ -261,6 +281,17 @@ object BundledUpstreamLlmClient : UpstreamLlmClient by BundledTransport()
 internal class BundledTransport(
     createAnthropic: () -> UpstreamLlmClient = { AnthropicMessagesUpstreamLlmClient() },
 ) : UpstreamLlmClient {
+
+    private companion object {
+
+        /**
+         * The openai-client's routes on which a whole tool exchange has been seen to work
+         * (AMPR-556). Add one only after sending it a call, its result and a closing turn.
+         * Google's is not here: Gemini 3 signs its tool calls and the openai-client drops the
+         * signature, so whether it takes the call back without one has still to be seen.
+         */
+        val TOOL_ROUTES: Set<ProviderId> = setOf(AIProvider_OpenAI.id)
+    }
 
     private val anthropic: UpstreamLlmClient by lazy(createAnthropic)
 
@@ -285,6 +316,15 @@ internal class BundledTransport(
     } else {
         // The openai-client has nowhere to put a breakpoint.
         callDetailed(request, configuration)
+    }
+
+    override suspend fun carriesTools(configuration: AIConfiguration): Boolean {
+        val route = configuration.provider.id
+        return if (route == AIProvider_Anthropic.id) {
+            anthropic.carriesTools(configuration)
+        } else {
+            route in TOOL_ROUTES
+        }
     }
 
     override suspend fun callDetailed(

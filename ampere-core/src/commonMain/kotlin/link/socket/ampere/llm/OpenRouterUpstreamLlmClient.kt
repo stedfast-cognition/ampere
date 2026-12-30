@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import link.socket.ampere.agents.domain.reasoning.TokenUsageExtractor
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
+import link.socket.ampere.domain.ai.provider.AIProvider_Google
 import link.socket.ampere.domain.ai.provider.AIProvider_OpenRouter
 
 /**
@@ -106,6 +107,13 @@ class OpenRouterUpstreamLlmClient(
         request: ChatCompletionRequest,
         configuration: AIConfiguration,
     ): ChatCompletion = callDetailed(request, configuration).completion
+
+    /**
+     * Yes for a routed configuration, except to a Google model (AMPR-556): Gemini 3 signs its
+     * tool calls, and a [ChatCompletion] has nowhere to keep the signature to send back.
+     */
+    override suspend fun carriesTools(configuration: AIConfiguration): Boolean =
+        configuration.provider.id == AIProvider_OpenRouter.id && configuration.model.makerId != AIProvider_Google.id
 
     override suspend fun callDetailed(
         request: ChatCompletionRequest,

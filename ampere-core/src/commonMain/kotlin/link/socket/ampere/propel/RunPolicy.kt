@@ -85,6 +85,8 @@ import link.socket.ampere.memory.RecallSource
  *   passed by every step then running, where at 1 it is passed by one; the step quota counts
  *   the steps running and is not. Steps interleave on the dispatcher that called `execute()`,
  *   so a tool that blocks its thread can still hold up the others.
+ * @property stepLoop Whether a step that nominates no tool may call its seat's tools over
+ *   several model turns (AMPR-556). See [StepLoop]; the default is one call and no tools.
  */
 @AmpereStableApi
 data class RunPolicy(
@@ -102,6 +104,7 @@ data class RunPolicy(
     val stepResults: StepResults = StepResults.All,
     val verdicts: VerdictPolicy = VerdictPolicy.Record,
     val maxConcurrentSteps: Int = 1,
+    val stepLoop: StepLoop = StepLoop.Off,
 ) {
 
     init {
@@ -880,6 +883,52 @@ interface PlanGate {
     }
 
     /**
+     * Approve one tool call of a looping step, refuse it, or stop the run (AMPR-556).
+     *
+     * Called during EXECUTE under [StepLoop.Bounded], for every call the model makes in [step],
+     * immediately before the tool would be dispatched. The plan [review] approved says that the
+     * step runs and not which tools it calls, so this is where a gate sees each one. [toolId]
+     * is one of the step's own seat's tools, and [arguments] are what it would receive, as
+     * validated against its schema.
+     *
+     * What the decision does:
+     * - [LoopCallDecision.Proceed] runs the call with [arguments].
+     * - [LoopCallDecision.Refuse] does not. The model is told the reason and the step goes on,
+     *   so it can answer without the call or make another, which is asked about in turn.
+     * - [LoopCallDecision.Stop] ends the run `Stopped`, as [PlanDecision.Stopped] does from
+     *   [reviewChangedStep].
+     *
+     * No decision rewrites the plan: `HostedRun.plan` goes on showing [step] as approved, and
+     * the record of what it called is the run's tool events. A gate that throws has not
+     * approved the call, so it does not run. One question is outstanding at a time.
+     *
+     * The default asks [review] about a one-step plan carrying [step] with [toolId] and
+     * [arguments], so a gate written before this method existed reviews the call as it would
+     * any plan. Approving that step unchanged proceeds, stopping stops, and approving anything
+     * else refuses.
+     */
+    suspend fun reviewLoopCall(
+        step: Task.Step,
+        toolId: String,
+        arguments: JsonElement,
+    ): LoopCallDecision {
+        val call = step.copy(toolId = toolId, arguments = arguments)
+        val decided = review(Plan.ForTask(task = call, tasks = listOf(call), estimatedComplexity = 1))
+        return when (decided) {
+            is PlanDecision.Stopped -> LoopCallDecision.Stop(decided.reason)
+            is PlanDecision.Approved -> {
+                val kept = decided.plan.tasks.filterIsInstance<Task.Step>().firstOrNull { it.id == step.id }
+                val unchanged = kept?.toolId == toolId && StepArguments.same(kept.arguments, arguments)
+                if (unchanged) {
+                    LoopCallDecision.Proceed
+                } else {
+                    LoopCallDecision.Refuse("the plan gate did not approve this call")
+                }
+            }
+        }
+    }
+
+    /**
      * The gate that approves every plan unchanged.
      *
      * The default, and the only gate that adds nothing: a consumer with no review
@@ -888,6 +937,28 @@ interface PlanGate {
     object Pass : PlanGate {
         override suspend fun review(plan: Plan): PlanDecision = PlanDecision.Approved(plan)
     }
+}
+
+/** What a [PlanGate] decided about one tool call of a looping step (AMPR-556). */
+@AmpereStableApi
+sealed interface LoopCallDecision {
+
+    /** Run the call with the arguments the gate was shown. */
+    data object Proceed : LoopCallDecision
+
+    /**
+     * Do not run it, and let the step go on.
+     *
+     * @property reason Why. The model reads it, so write what would help it choose otherwise.
+     */
+    data class Refuse(val reason: String) : LoopCallDecision
+
+    /**
+     * Do not run it, and run nothing more: the run ends as it does on [PlanDecision.Stopped].
+     *
+     * @property reason What to put on the record.
+     */
+    data class Stop(val reason: String = "stopped at the plan gate") : LoopCallDecision
 }
 
 /** What a [PlanGate] decided about one plan. */

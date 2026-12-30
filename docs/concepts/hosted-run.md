@@ -268,6 +268,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     so every walk of a plan obeys it; the run only declines to plan again. A run where
     no tool holds is unchanged, event for event. When steps overlap (invariant 35) "every later
     step" is every step not yet started: the ones running finish, and keep their outcomes.
+    A tool held inside a looping step (invariant 36) ends that step the same way. The calls after
+    it are not made and the conversation is not kept.
 17. **A failed step skips only its dependents; a run that did part of its work is
     `Partial`** (AMPR-450, row H20 (a) and (b) as ruled on 2026-10-11). The planner's
     `requiresPreviousStep` is parsed into `Task.Step.dependsOn`: `true` is a dependency on
@@ -323,7 +325,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     and every `RecallSource` item — is `External`, renders inside the data block labelled
     `[external]`, and reaches a seat's prompt, so a run that recalled anything on any seat has it
     up before its first PLAN. An `External` step that is the last thing a run does, in a
-    run that recalled nothing, leaves it down — no model was shown what it read.
+    run that recalled nothing, leaves it down — no model was shown what it read. A looping step
+    (invariant 36) raises it for its own tools' results too, before the turn that shows one.
 19. **A quota is a Hard rule, read from the record** (AMPR-445, F14). `RunPolicy.quotas`
     (`RunQuotas`: `tokens`, `wallClock`, `steps`, `usd`, each optional, none by default) becomes
     one Hard `Rule.Quota` per quota set, which `dispatch` hands `dispatchPlanStep` as the
@@ -341,7 +344,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     cycle rather than walking on to trip each remaining step in turn — a spend never goes
     back down. The run then ends `Partial` if an earlier step succeeded, else `Failed`. A
     quota is checked **before** a step and never during one, so the last admitted step can
-    carry the run past its limit. A record that cannot be read, or holds a row this build
+    carry the run past its limit. A looping step (invariant 36) is the exception: it is admitted
+    again before each later model turn and each tool call, so it passes a quota by one turn or one
+    call. A record that cannot be read, or holds a row this build
     cannot decode, fails the step closed. A run with no quotas reads nothing here. With quotas
     or without, every step's admission is on the record as a `PlanEvent.StepAdmitted` from
     the seat that runs it (AMPR-472), and a step a quota tripped carries the quota on its
@@ -422,7 +427,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     goes, since the gate may have waited on a person. Nothing outside a hosted run
     installs a check, so every other path through the engine is unchanged; and with
     the default `PlanGate.Pass`, whose `reviewChangedStep` falls through to `review`, a
-    hosted run is unchanged event for event.
+    hosted run is unchanged event for event. A call made inside a looping step (invariant 36)
+    was in no plan the gate approved, so it has a question of its own: it runs with the arguments
+    `PlanGate.reviewLoopCall` was shown and approved, or not at all, and the plan is not rewritten.
 23. **Under a step cap, the gate only ever sees a plan within bounds** (AMPR-452, row H20
     (c) as ruled on 2026-10-11, off by default). `RunPolicy.maxStepsPerCycle` is null by
     default, and null checks nothing: no re-plan, no event, the same prompts. Set (≥ 1), it
@@ -467,7 +474,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     held step on resume. Its `PlanStepCompleted` is published once more, now with the
     settled outcome, through the door of the seat that owns it; its `PlanStepStarted`
     is the one from before the hold. Nothing about the hold suspends: no coroutine
-    waits across it, and nothing in `HeldRunStore` starts or notifies a run.
+    waits across it, and nothing in `HeldRunStore` starts or notifies a run. For a looping step
+    the resolution is the whole step's result: the loop does not carry on from the held call.
 26. **A resumed run is the same run, carrying on with the approved plan** (AMPR-431,
     rows H30 and H32; the AMPR-274 D4 amendment). It keeps its run id — every event,
     the task lifecycle, the tool requests and LEARN's outcome are under the id it held
@@ -641,6 +649,25 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     record's pairs interleave, and `stepIndex` tells them apart. The run opens no scope and
     picks no dispatcher: the steps are children of the caller's `execute()`. What a step changes
     about the run it changes under the run's one lock (`RosterHostedRun.locked`).
+    With a step loop on (invariant 36) a tool-less step may call any tool its seat offers, so it
+    runs beside others only when every one of those declares `concurrentSafe`.
+36. **A tool-less step may loop over its seat's tools, inside caps the policy sets** (AMPR-556).
+    `RunPolicy.stepLoop` is `StepLoop.Off` by default, and the run is then event for event what
+    it was. Under `StepLoop.Bounded(maxTurns, maxTokens, toolResultChars)` a step that nominates
+    no tool is a conversation (`AgenticStep`): the seat's model calls tools, is answered, and its
+    first reply without a call is the step's result. Offered are the seat's effective
+    `FunctionTool`s that declare an `argumentSchema` and have no parameter strategy. A seat with
+    none, or whose transport answers `carriesTools` with no, runs the step as one call; the second
+    logs a warning. Calls run one at a time and in order, every one is answered, and one with an
+    unknown name or arguments that miss the schema runs nothing and costs no extra model call.
+    A turn is sized at its largest before it is sent. When only one more fits the turns, the
+    tokens or the model's context window, it keeps its tools and is sent `tool_choice: none`; if
+    it says nothing, or none fits, the step fails and names the cap. The step is one step in
+    flight throughout. Before each later turn it is admitted against the run's rules, and before
+    each call against the tool's as well, through the same `StepAdmissions` turn, so it leaves
+    several `StepAdmitted`; a trip fails the step. Then `PlanGate.reviewLoopCall` is asked, at the
+    engine's pre-dispatch check, under the run's one-question-at-a-time lock: `Refuse` is told to
+    the model and the step goes on, and `Stop` ends the run as a stopped plan does.
 
 ## How it composes
 
@@ -896,6 +923,11 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
 
 ## Anti-patterns
 
+- **Leaving the step's `StepArgumentGate` in force while a looping step calls a tool.** It holds
+  a step to the tool it nominates, so a step that nominates none has every call refused. Each call
+  installs a check of its own in its place (AMPR-556).
+- **Counting a tool-less step as touching nothing outside its seat.** True of one model call. Once
+  it may call tools it is as safe to overlap as the least safe tool its seat offers (AMPR-556).
 - **Counting a step quota from the record alone when steps can overlap.** A step that has been
   admitted and has not ended is on no `PlanStepCompleted`, so two steps admitted together each
   read a spend that lets them through. Counting in-flight steps in a separate number is wrong
