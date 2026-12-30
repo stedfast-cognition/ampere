@@ -214,9 +214,43 @@ jobs:
           openai_api_key=placeholder
           EOF
 
+      # Robolectric fetches the Android framework jars its tests run on (~350MB: the SDK the tests
+      # ask for, and its newest one) from Maven Central itself, while the tests run. Gradle never
+      # sees that download, so setup-gradle does not cache it, and one failed request takes every
+      # Robolectric test and the rest of the job down with it (`MavenArtifactFetcher` in the log).
+      #
+      # The key names what decides which jars those are. It is not a hash of the build file, which
+      # would have main write a new ~350MB entry on every dependency edit. As with ~/.konan below:
+      # restore on every branch, save only from main.
+      - name: Name the Robolectric jars
+        id: robolectric
+        if: matrix.module == 'ampere-core'
+        run: |
+          version="$(sed -n 's/.*"org\.robolectric:robolectric:\([^"]*\)".*/\1/p' ampere-core/build.gradle.kts)"
+          sdks="$(grep -rhoE 'sdk = \[[^]]*\]' ampere-core/src/androidUnitTest | grep -oE '[0-9]+' | sort -nu | paste -sd- -)"
+          test -n "$version" && test -n "$sdks" || { echo "No Robolectric version or @Config(sdk = [...]) found in ampere-core"; exit 1; }
+          echo "key=robolectric-$version-sdk$sdks" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Robolectric jars
+        id: robolectric-cache
+        if: matrix.module == 'ampere-core'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric.outputs.key }}
+
       - name: Run JVM + Android tests
         timeout-minutes: 20
         run: ./gradlew ${{ matrix.tasks }}
+
+      - name: Save Robolectric jars
+        if: >-
+          github.ref == 'refs/heads/main' && matrix.module == 'ampere-core'
+          && steps.robolectric-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric.outputs.key }}
 
   # AMPR-187: AMPERE's own eval suite, replayed against its committed golden traces. Its own job
   # rather than a line in the matrix above, so a red build here reads as "an Arc's behavior changed"
