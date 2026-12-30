@@ -8,6 +8,7 @@ import link.socket.ampere.domain.ai.model.AIModelFeatures.RelativeReasoning
 import link.socket.ampere.domain.ai.model.AIModelFeatures.RelativeSpeed
 import link.socket.ampere.domain.ai.model.AIModelFeatures.SupportedInputs
 import link.socket.ampere.domain.ai.model.AIModelFeatures.SupportedInputs.Companion.TEXT_IMAGE_AND_PDF
+import link.socket.ampere.domain.ai.model.AIModelFeatures.ThinkingLevel
 import link.socket.ampere.domain.ai.provider.ProviderId
 import link.socket.ampere.domain.limits.ModelLimits
 import link.socket.ampere.domain.limits.RateLimitsFactory
@@ -119,6 +120,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.NORMAL,
             cutoffDate = Opus_5_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.HIGH,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -145,6 +147,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.FAST,
             cutoffDate = Sonnet_5_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.HIGH,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -158,6 +161,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.SLOW,
             cutoffDate = Fable_5_1_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.HIGH,
         ),
         limits = FABLE_LIMITS,
     )
@@ -174,6 +178,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.NORMAL,
             cutoffDate = GENERATION_5_5_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.MEDIUM,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -187,6 +192,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.FAST,
             cutoffDate = GENERATION_5_5_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.HIGH,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -200,6 +206,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.FAST,
             cutoffDate = GENERATION_5_5_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.MEDIUM,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -220,6 +227,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.NORMAL,
             cutoffDate = GENERATION_5_6_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.MEDIUM,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -234,6 +242,7 @@ sealed class AIModel_Claude(
             speed = RelativeSpeed.FAST,
             cutoffDate = GENERATION_5_6_CUTOFF,
             supportsSamplingParameters = false,
+            defaultThinking = ThinkingLevel.MEDIUM,
         ),
         limits = CURRENT_GENERATION_LIMITS,
     )
@@ -524,15 +533,21 @@ sealed class AIModel_Claude(
         /**
          * Features for the 4.6 generation onward. [supportsSamplingParameters]
          * is `false` from Opus 4.7 on: those models reject `temperature` and
-         * `top_p` with a 400, including through the OpenAI-compatible endpoint.
+         * `top_p` with a 400, on the Messages API and on the OpenAI-compatible
+         * endpoint alike.
          * (Sonnet 5.5 and Haiku 5.5 400 on a non-default value rather than on
          * the field; omitting it is accepted by every one of them.)
+         *
+         * [defaultThinking] is set from Opus 5 and Sonnet 5 on, the models that
+         * think when the request says nothing about it. The 4.6 to 4.8 models take
+         * an effort too, but do not think unless asked, so they have none to name.
          */
         private fun currentGenerationFeatures(
             reasoningLevel: RelativeReasoning,
             speed: RelativeSpeed,
             cutoffDate: GMTDate,
             supportsSamplingParameters: Boolean,
+            defaultThinking: ThinkingLevel? = null,
         ): AIModelFeatures = AIModelFeatures(
             availableTools = CURRENT_GENERATION_TOOLS,
             reasoningLevel = reasoningLevel,
@@ -540,6 +555,7 @@ sealed class AIModel_Claude(
             supportedInputs = CURRENT_GENERATION_SUPPORTED_INPUTS,
             trainingCutoffDate = cutoffDate,
             supportsSamplingParameters = supportsSamplingParameters,
+            defaultThinking = defaultThinking,
         )
 
         // ---- Model Names ----

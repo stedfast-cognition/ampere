@@ -12,7 +12,7 @@ import link.socket.ampere.domain.ai.model.AIModel_Claude
 import link.socket.ampere.domain.ai.model.AIModel_Gemini
 import link.socket.ampere.domain.ai.model.AIModel_OpenAI
 
-/** Pins the `reasoning_effort` a call sends to a thinking Gemini (AMPR-488) or OpenAI (AMPR-501) model. */
+/** Pins the effort a call sends to a thinking Gemini (AMPR-488), OpenAI (AMPR-501) or Claude (AMPR-563) model. */
 class ReasoningEffortPolicyTest {
 
     private val low = ThinkingLevel.LOW
@@ -112,13 +112,35 @@ class ReasoningEffortPolicyTest {
     }
 
     @Test
+    fun `claude 5 models think at low under the PROPEL caps and at their own default when they can afford it`() {
+        val askedHigh = RoutingContext(preferredReasoning = RelativeReasoning.HIGH)
+        mapOf(
+            AIModel_Claude.Opus_5_6 to medium,
+            AIModel_Claude.Sonnet_5_6 to medium,
+            AIModel_Claude.Opus_5_5 to medium,
+            AIModel_Claude.Haiku_5_5 to medium,
+            AIModel_Claude.Sonnet_5_5 to high,
+            AIModel_Claude.Opus_5 to high,
+            AIModel_Claude.Sonnet_5 to high,
+            AIModel_Claude.Fable_5_1 to high,
+        ).forEach { (model, default) ->
+            assertEquals(low, ReasoningEffortPolicy.effortFor(model, 500, null), model.name)
+            assertEquals(low, ReasoningEffortPolicy.effortFor(model, 1000, null), model.name)
+            assertEquals(medium, ReasoningEffortPolicy.effortFor(model, 4000, null), model.name)
+            assertEquals(default, ReasoningEffortPolicy.effortFor(model, 16_000, null), model.name)
+            assertEquals(high, ReasoningEffortPolicy.effortFor(model, 16_000, askedHigh), model.name)
+        }
+    }
+
+    @Test
     fun `models that take no effort from ampere are sent none`() {
-        // gpt-5.4 defaults to `none` and keeps its sampling parameters there.
+        // gpt-5.4 defaults to `none` and keeps its sampling parameters there. The
+        // Claude 4 models do not think unless asked to.
         listOf(
             AIModel_Gemini.Flash_Lite_2_5,
-            AIModel_Claude.Opus_5_5,
-            AIModel_Claude.Opus_5_6,
-            AIModel_Claude.Sonnet_5_6,
+            AIModel_Claude.Opus_4_8,
+            AIModel_Claude.Sonnet_4_6,
+            AIModel_Claude.Haiku_4_5,
             AIModel_OpenAI.GPT_5_4,
             AIModel_OpenAI.GPT_4_1,
         ).forEach { model ->

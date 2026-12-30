@@ -15,7 +15,9 @@ import link.socket.ampere.domain.tool.ProvidedTool
  * @property defaultThinking The thinking level the model runs at when the
  *   request names none, for a model that takes a `reasoning_effort` from
  *   Ampere. Null means Ampere sends no effort to this model. Gemini 3 and later
- *   set it, and so do OpenAI's GPT-5.5, GPT-5.6 and GPT-6 (AMPR-501). The effort a call sends is decided by
+ *   set it, and so do OpenAI's GPT-5.5, GPT-5.6 and GPT-6 (AMPR-501) and the
+ *   Claude 5 models (AMPR-563). The Claude 4 models that accept an effort leave it
+ *   null: they do not think unless asked to. The effort a call sends is decided by
  *   [ReasoningEffortPolicy][link.socket.ampere.agents.domain.reasoning.ReasoningEffortPolicy],
  *   which lowers it from this default when the call's output budget is small.
  */
