@@ -332,8 +332,8 @@ val perceptionDriftBenchLive by tasks.registering(Test::class) {
  * The live run bench: every arm over the committed goals, each as a real hosted run, its model
  * calls recorded to `run/recorded/<arm>.jsonl` for offline replay. Never runs in CI;
  * `RunBenchLiveTest` does nothing unless this task set the directory property. The credential is
- * the generative provider's key as the bundled client reads it; an arm without it is skipped and
- * named. Running this task is the approval for calls to that endpoint, and it spends money.
+ * `ANTHROPIC_API_KEY` from the environment, else the key in local.properties; an arm without one is
+ * skipped and named. Running this task is the approval for calls to that endpoint, and it spends money.
  *
  * `-PrunDryRun=true` prints the plan and its call count and sends nothing. `-PrunArms=a,b`,
  * `-PrunCases=a,b` and `-PrunRepeats=n` narrow a run.

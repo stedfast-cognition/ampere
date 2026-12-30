@@ -1,22 +1,31 @@
 package link.socket.ampere.eval.run
 
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpRequestRetry
+import io.ktor.client.plugins.HttpSend
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.plugin
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import kotlinx.datetime.Clock
 import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.llm.AnthropicMessagesUpstreamLlmClient
 import link.socket.ampere.llm.BundledUpstreamLlmClient
 import link.socket.ampere.llm.UpstreamLlmClient
 
 /**
  * The live run bench (AMPR-555): every arm over the corpus, each a real hosted run on
- * [BundledUpstreamLlmClient], recorded to `recorded/<arm>.jsonl`.
+ * the shipped transport, recorded to `recorded/<arm>.jsonl`.
  *
  * ```
  * ./gradlew :ampere-eval:runBenchLive -PrunDryRun=true     # the plan and its call count, nothing sent
  * ./gradlew :ampere-eval:runBenchLive                      # spends money
  * ./gradlew :ampere-eval:runBenchLive -PrunArms=solo-large -PrunCases=stock-ledger -PrunRepeats=1
  * ```
+ *
+ * The key is `ANTHROPIC_API_KEY` from the environment when that is set, else the one compiled in
+ * from `local.properties`. Prefer the environment: a compiled key is also in the build cache.
  *
  * It does nothing unless the task set [DIR_PROPERTY], which CI never does. An arm whose credential
  * is absent is skipped and named.
@@ -27,8 +36,10 @@ internal object RunBenchLive {
     const val DEFAULT_REPEATS: Int = 3
     const val RECORDED_DIR: String = "recorded"
 
+    const val KEY_VARIABLE: String = "ANTHROPIC_API_KEY"
+
     /** What a skipped arm is missing: both shipped arms run on one maker's models. */
-    const val CREDENTIAL: String = "anthropic_api_key (local.properties)"
+    const val CREDENTIAL: String = "$KEY_VARIABLE, or anthropic_api_key in local.properties"
 
     class Settings(
         val outputDirectory: Path?,
@@ -43,12 +54,44 @@ internal object RunBenchLive {
 
     data class Outcome(val ran: List<String> = emptyList(), val skipped: List<String> = emptyList())
 
-    fun settingsFromProperties(): Settings = Settings(
+    fun settingsFromProperties(): Settings {
+        val fromEnvironment = System.getenv(KEY_VARIABLE)?.takeIf { it.isNotBlank() }
+        return settings(
+            apiKey = fromEnvironment ?: AIProvider_Anthropic.apiToken,
+            transport = fromEnvironment?.let { transportWithKey(it) } ?: BundledUpstreamLlmClient,
+        )
+    }
+
+    /**
+     * The shipped Anthropic transport, sending [apiKey] in place of the compiled one. It retries
+     * an overloaded or failed server as well as a rate limit: a paid run is not worth losing to one.
+     */
+    fun transportWithKey(apiKey: String, base: HttpClient = HttpClient()): UpstreamLlmClient {
+        val client = base.config {
+            install(HttpTimeout) { socketTimeoutMillis = SOCKET_TIMEOUT_MS }
+            install(HttpRequestRetry) {
+                maxRetries = 3
+                retryIf { _, response -> response.status.value == 429 || response.status.value >= 500 }
+                exponentialDelay()
+            }
+        }
+        client.plugin(HttpSend).intercept { request ->
+            request.headers["x-api-key"] = apiKey
+            execute(request)
+        }
+        return AnthropicMessagesUpstreamLlmClient(client)
+    }
+
+    private const val SOCKET_TIMEOUT_MS = 600_000L
+
+    private fun settings(apiKey: String, transport: UpstreamLlmClient): Settings = Settings(
         outputDirectory = System.getProperty(DIR_PROPERTY)?.let(Path::of),
         dryRun = System.getProperty("ampere.eval.run.dryRun")?.toBooleanStrict() ?: false,
         arms = names("ampere.eval.run.arms"),
         cases = names("ampere.eval.run.cases"),
         repeats = System.getProperty("ampere.eval.run.repeats")?.toInt() ?: DEFAULT_REPEATS,
+        apiKey = apiKey,
+        transport = transport,
     )
 
     suspend fun run(settings: Settings): Outcome {

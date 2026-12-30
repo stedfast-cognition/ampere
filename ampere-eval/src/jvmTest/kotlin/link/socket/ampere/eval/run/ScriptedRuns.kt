@@ -5,6 +5,7 @@ import com.aallam.openai.api.chat.ChatCompletion
 import com.aallam.openai.api.chat.ChatCompletionRequest
 import com.aallam.openai.api.chat.ChatMessage
 import com.aallam.openai.api.chat.ChatRole
+import com.aallam.openai.api.core.FinishReason
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,7 @@ internal suspend fun <T> withRunHost(clock: Clock, block: suspend (RunHost) -> T
 internal class ScriptedTransport(
     private val clock: PlaybackClock,
     private val steps: (String) -> List<String>,
+    private val perception: Pair<String, FinishReason> = PERCEPTION to FinishReason.Stop,
     private val answer: (String) -> String,
 ) : UpstreamLlmClient {
 
@@ -59,7 +61,7 @@ internal class ScriptedTransport(
         clock.advance(LATENCY_MS)
         val prompt = request.messages.joinToString("\n") { it.content.orEmpty() }
         val reply = when {
-            "perception module" in prompt -> PERCEPTION
+            "perception module" in prompt -> perception.first
             "planning module" in prompt -> plan(steps(prompt))
             else -> answer(prompt)
         }
@@ -68,7 +70,13 @@ internal class ScriptedTransport(
                 id = "scripted",
                 created = 0L,
                 model = request.model,
-                choices = listOf(ChatChoice(0, ChatMessage(role = ChatRole.Assistant, content = reply))),
+                choices = listOf(
+                    ChatChoice(
+                        index = 0,
+                        message = ChatMessage(role = ChatRole.Assistant, content = reply),
+                        finishReason = if (reply == perception.first) perception.second else FinishReason.Stop,
+                    ),
+                ),
             ),
             served = ServedBy(
                 providerId = model.makerId,

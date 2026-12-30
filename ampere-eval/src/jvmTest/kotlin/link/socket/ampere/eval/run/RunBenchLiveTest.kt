@@ -1,5 +1,8 @@
 package link.socket.ampere.eval.run
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createTempDirectory
@@ -70,6 +73,21 @@ class RunBenchLiveTest {
         }
         assertEquals(live, transport.calls.size, "the replay made no call of its own")
         assertEquals(listOf(3, 3), report.arms.map { it.goalsMet })
+    }
+
+    @Test
+    fun `the environment's key is the one sent`() = runBlocking<Unit> {
+        val sent = mutableListOf<List<String>?>()
+        val http = HttpClient(
+            MockEngine { request ->
+                sent += request.headers.getAll("x-api-key")
+                respond("""{"id": "m", "content": [{"type": "text", "text": "ANSWER: 21"}]}""")
+            },
+        )
+        val arm = RunArms.soloLarge(RunBenchLive.transportWithKey("from-the-environment", http))
+        withRunHost(PlaybackClock()) { RunBench(it).run(RunBenchCorpus.cases.take(1), listOf(arm)) }
+
+        assertEquals(setOf<List<String>?>(listOf("from-the-environment")), sent.toSet())
     }
 
     /** The live run. `./gradlew :ampere-eval:runBenchLive`. */

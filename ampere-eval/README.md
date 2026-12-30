@@ -395,7 +395,8 @@ about how well a goal was met. The run bench is the one that reaches a model.
 - The goals: `src/jvmTest/kotlin/.../run/RunBenchCorpus.kt`.
 - The gates: `RunBenchTest`, `UsageBudgetTest`, `RunBenchPlaybackTest`,
   `RunBenchCorpusTest`, `RunBenchLiveTest`. All offline, on a scripted transport
-  with fixed usage, in plain `jvmTest`.
+  with fixed usage, in plain `jvmTest`. `RunBenchRecordedTest` replays the
+  committed live recordings beside them.
 
 ### Goal met is the case's own check
 
@@ -450,15 +451,41 @@ as it stands at replay.
 ./gradlew :ampere-eval:runBenchLive -PrunDryRun=true
 
 # The live arms. Network, and it spends money: running this is the approval.
-# The key is `anthropic_api_key` in local.properties; an arm without it is
-# skipped and named.
-./gradlew :ampere-eval:runBenchLive
+# With no key, here or in local.properties, the arms are skipped and named.
+ANTHROPIC_API_KEY=… ./gradlew :ampere-eval:runBenchLive
 ./gradlew :ampere-eval:runBenchLive -PrunArms=solo-large -PrunCases=stock-ledger -PrunRepeats=1
 ```
 
 A live run replaces `src/jvmTest/resources/run/recorded/<arm>.jsonl` for each
 arm it runs, a narrowed one included. Recordings are committed and public, so
-the goals hold constructed facts only. None is committed yet.
+the goals hold constructed facts only.
+
+### The committed recording
+
+Recorded 2026-12-29: eight goals, three repeats, 193 model calls, $1.80. The
+numbers are the replay's, so wall clock is the calls' own latencies.
+
+| arm | goals met | model calls | tokens in | tokens out | USD | USD per goal met | wall clock |
+| -- | -- | -- | -- | -- | -- | -- | -- |
+| `solo-large` | 24/24 | 97 | 129748 | 29039 | $1.0998 | $0.0458 | 4m 40s |
+| `trio-tiered` | 23/24 | 96 | 127274 | 56927 | $0.6965 | $0.0303 | 5m 36s |
+
+- The host spent $0.6721 of the trio's $0.6965. The two workers made half the
+  calls for $0.0244.
+- The miss is `word-pipeline`: the solver reversed a word wrongly and the
+  checker passed it. The run ended `Succeeded`.
+- Four of the 48 PERCEIVE replies, two per arm, stopped at the token cap and did
+  not parse, so those runs planned from the fallback insight.
+- The recording was interrupted after 46 runs. The trio's third repeat of
+  `word-pipeline` and `league-table` was recorded minutes later in a run of its
+  own and relabelled from repeat 0 to repeat 2. Nothing already recorded was
+  run again.
+- `solo-large` met every goal, so this corpus cannot show an arm doing better
+  than it. Eight goals and three repeats do not settle which topology is better.
+
+`RunBenchRecordedTest` replays both files. When a prompt changes they go stale,
+and the test is skipped with the reason rather than failed, because recording
+again costs money.
 
 ## Re-recording a golden trace
 

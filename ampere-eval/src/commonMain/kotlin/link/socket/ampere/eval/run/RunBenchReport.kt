@@ -1,6 +1,6 @@
 package link.socket.ampere.eval.run
 
-import kotlin.math.round
+import kotlin.math.roundToLong
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import link.socket.ampere.eval.meter.Reading
@@ -124,10 +124,15 @@ data class RunBenchReport(
         }
     }
 
-    private fun usd(amount: Double?): String = amount?.let { "$${round(it * USD_PLACES) / USD_PLACES}" } ?: "unknown"
+    /** Four places, written out: a small `Double` would print as `7.0E-4`. */
+    private fun usd(amount: Double?): String {
+        if (amount == null) return "unknown"
+        val units = (amount * USD_UNITS).roundToLong()
+        return "$${units / USD_UNITS}.${(units % USD_UNITS).toString().padStart(4, '0')}"
+    }
 
     private companion object {
-        const val USD_PLACES = 10_000.0
+        const val USD_UNITS = 10_000L
 
         fun List<CallUsage>.sum(): CallUsage = fold(CallUsage(), CallUsage::plus)
     }
