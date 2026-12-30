@@ -175,6 +175,16 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     which bucket it is scoped *to* are the consumer's (`RecallPolicy.query`,
     `RecallPolicy.taskType`, AMPR-457); the goal is only their default, and the event
     carries the context RECALL actually ran with.
+    That is `SeatRecall.Shared`, the default of `RecallPolicy.seats`. Under
+    **`SeatRecall.Own`** (AMPR-533) RECALL is still one phase, bracketed once on the host,
+    and inside it every other seat that has a memory or `recallScopes` recalls after the
+    host does, in the roster's order: its own memory through its own `AgentMemoryService`,
+    and every `RecallSource` under its own scopes, with the policy's query, task type, limits
+    and clips. Each seat's section goes on that seat's prompt only, a seat with neither
+    recalls nothing and is told nothing, and each seat that recalled publishes its own
+    `KnowledgeRecalled` through its own door — so a reader counts one event per seat per
+    RECALL, not one per run. PLAN reads the host's recall under both, and a re-run RECALL
+    (`RecallCadence.WithPerceive`, or a resume) re-runs every seat's.
 13. **A seat without grants is denied** (AMPR-423, row H26). A tool that declares a
     `plugManifest` is checked against the `UserGrants` its seat's
     `HostedAgent.userGrants` returns, asked on every dispatch — on a plan step by the
@@ -288,7 +298,7 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     inline (no parameter call) still raises it: wrong toward a tighter gate, never
     toward a looser one. RECALL raises it too: everything recalled — the seat's memory
     and every `RecallSource` item — is `External`, renders inside the data block labelled
-    `[external]`, and reaches every seat's prompt, so a run that recalled anything has it
+    `[external]`, and reaches a seat's prompt, so a run that recalled anything on any seat has it
     up before its first PLAN. An `External` step that is the last thing a run does, in a
     run that recalled nothing, leaves it down — no model was shown what it read.
 19. **A quota is a Hard rule, read from the record** (AMPR-445, F14). `RunPolicy.quotas`
@@ -623,7 +633,25 @@ Knowledge its own LEARN wrote, because Recall matches `task_type` exactly and LE
 stores `GENERIC` with the role as a tag. The symmetric reading of the same intent is
 the one implemented: the role and the scopes are tags on both sides.
 
-The prompt section is rendered once, at the end of RECALL, and set on every seat. It
+**Whose recall a seat is told** is `RecallPolicy.seats` (AMPR-533). Under
+`SeatRecall.Shared`, the default, the table above is the host seat's two reads and every
+seat carries the result. Under `SeatRecall.Own` the same two reads are made once per seat
+that has a memory or `recallScopes`, each as that seat, and each seat carries its own:
+
+| Seat has | Reads its memory | Asks each source | Its prompt | Its `KnowledgeRecalled` |
+|----------|------------------|------------------|------------|-------------------------|
+| memory and scopes | yes, scopes as tags | once | what both returned | yes |
+| memory only | yes | no | what memory returned | yes |
+| scopes only | no | once | what the sources returned | yes |
+| neither | no | no | no section | none, except the host's, which always reports |
+
+Only the host's memory half reaches PLAN. `Own` separates what seats are *told*, not what
+they may read: scopes are one of the strategies that nominate candidates, not a filter on
+them, so two seats with different scopes over one shared store get different candidates and
+no less access. Give each seat a store of its own, or write rows PRIVATE, to keep them apart.
+
+The prompt section is rendered at the end of a seat's recall, and set on every seat under
+`Shared`, on that seat alone under `Own`. It
 sits behind the seat's charter and sparks and ahead of the current phase's sections and
 the task (AMPR-524), so what RECALL found does not change the front of a seat's prompt:
 PERCEIVE, which runs before RECALL, and every call after it open with the same bytes, and
@@ -674,7 +702,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RunQuotas` | `tokens: Long?`, `wallClock: Duration?`, `steps: Int?` — the run's Hard ceilings, each checked by the Breaker before every step; `RunQuotas.None` (the default) sets none |
 | `GoalCheck` | `Off` / `Record`: whether the run asks itself, after each executed cycle, whether the goal is met. `Record` is one decision call per executed cycle on the host seat's transport |
 | `RunQuestions` | The run's own questions — `goalMet` (`GOAL_MET_ID`), and the receptor's `perceptionDrift` (`PERCEPTION_DRIFT_ID`) and `lessonWorthKeeping` (`LESSON_WORTH_KEEPING_ID`) — and `RunObservation.asDecisionState(clip)`, the fixed-key-order JSON the goal question is given |
-| `RecallPolicy` | `sources`, `perSourceLimit`, `memoryLimit`, `titleClip`, `textClip`, `query` (null = the goal's description; empty = search nothing), `taskType` (null = the goal's bucket) |
+| `RecallPolicy` | `sources`, `perSourceLimit`, `memoryLimit`, `titleClip`, `textClip`, `query` (null = the goal's description; empty = search nothing), `taskType` (null = the goal's bucket), `seats: SeatRecall` (`Shared` = every seat is told the host's recall, the default; `Own` = each seat recalls for itself, AMPR-533) |
 | `RecallSource` / `Recalled` | The consumer-implemented corpus SPI (`memory/`, beside `MemoryStore`) and one item of it |
 | `PlanGate` / `PlanDecision` | `review(plan)` → `Approved(plan)` (possibly trimmed) or `Stopped(reason)`; `reviewChangedStep(step, approved, actual)` when a step is about to run with arguments the gate did not approve, defaulting to `review` of a one-step plan carrying `actual` |
 | `StepArguments` / `Task.Step.argumentsHash` | `canonical`, `hash` (SHA-256 hex) and `same` over a step's arguments: key order never matters, a value always does, and none / `null` / `{}` are one value |
@@ -939,7 +967,13 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
 - **Assuming per-seat memory is separated.** Since AMPR-417 every row has a `holder` and
   every read a viewer, but a seat writes PUBLIC by default and PUBLIC rows are every
   Subject's — so two seats sharing a `MemoryStore` still recall each other's knowledge.
-  Only PRIVATE and PROTECTED rows stay with the seat that wrote them (row H22, no verdict).
+  Only PRIVATE and PROTECTED rows stay with the seat that wrote them (row H22, whose write
+  half has no verdict). `SeatRecall.Own` does not change this: it makes each seat read for
+  itself, and a shared store answers each of them from the same PUBLIC rows.
+- **Assuming one `KnowledgeRecalled` per RECALL.** That holds under `SeatRecall.Shared`
+  only. Under `Own` each seat that recalled publishes one (AMPR-533), so a reader that takes
+  the first, or keys them by run, reports one seat's recall as the run's. Key by
+  `eventSource`.
 
 - **Declaring a tool `Own` because its source is trusted.** `Own` is a claim about
   where the text came from — produced inside the run — not about whether the source is
@@ -1105,8 +1139,10 @@ run calls the first two. It does not call `runAgentTick`, because its phases are
 between `charge` and `execute` and carry seats, a gate and `RecallSource`s that the
 Arc's tick does not have. What H19 deliberately does *not* come with: a run ending on
 its completion answer, and any judgment behind `GoalCompletion` (AMPR-381 J9). The rest
-carry **no verdict**, so none of them is built: per-seat memory (H22 — AMPR-417 added
-the `holder` column, but seats still write PUBLIC), and the F19–F21 reconciliation (H23).
+carry **no verdict**, so none of them is built: the write half of per-seat memory (H22 —
+AMPR-417 added the `holder` column, but seats still write PUBLIC), and the F19–F21
+reconciliation (H23). H22's read half is built, as an opt-in (`SeatRecall.Own`, AMPR-533,
+invariant 12): what LEARN writes, where and how sensitive, is what it was.
 
 Row H25 was recorded ✅ on 2026-10-11 and is built (AMPR-454, invariant 22). What it does
 *not* come with: the Arc path, which has no plan gate; any display of arguments, which is

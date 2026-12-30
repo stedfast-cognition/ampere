@@ -13,6 +13,7 @@ import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.PlanEvent
 import link.socket.ampere.agents.domain.memory.KnowledgeWithScore
+import link.socket.ampere.agents.domain.memory.MemoryContext
 import link.socket.ampere.agents.domain.memory.MemoryTaskTypes
 import link.socket.ampere.agents.domain.outcome.ContentOrigin
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
@@ -575,18 +576,13 @@ internal class RosterHostedRun(
      * RECALL searches for are separate inputs, and the event carries the context RECALL
      * actually ran with.
      *
-     * Two reads, one event, one place in the prompt. Both halves go to every seat's active
-     * prompt as the "# Recalled context" section, so a step dispatched three phases later is
-     * answered by an agent that still knows what the run recalled (AMPR-394). The memory
-     * half is also handed to PLAN as `relevantKnowledge` (AMPR-388), which does not render
-     * it a second time (AMPR-527).
-     *
-     * Each [link.socket.ampere.memory.RecallSource] is asked once, for at most
-     * [RecallPolicy.perSourceLimit] items, and only when the host seat declared scopes
-     * to ask under — an unscoped corpus query is a request for the whole corpus. The
-     * sources are asked *before* the event is published, so the one
-     * `KnowledgeRecalled` this phase leaves behind summarises what the whole phase
-     * found rather than only the half Ampere stores.
+     * Both halves go to an active prompt as the "# Recalled context" section, so a step
+     * dispatched three phases later is answered by an agent that still knows what was
+     * recalled (AMPR-394). Whose prompt is [RecallPolicy.seats] (AMPR-533): under
+     * [SeatRecall.Shared] the host's section goes on every seat, and under [SeatRecall.Own]
+     * each seat recalls for itself ([recallAs]) and carries its own. The host's memory half is also
+     * handed to PLAN as `relevantKnowledge` (AMPR-388), which does not render it a second
+     * time (AMPR-527); no other seat's recall reaches PLAN.
      *
      * No model call: both halves are retrieval, and the clip lengths are what keeps
      * what they return affordable rather than a summarising call.
@@ -594,43 +590,15 @@ internal class RosterHostedRun(
      * Called once by [charge], by [resume] for a completed hold, and by [reenter] beside a
      * re-run PERCEIVE under [RecallCadence.WithPerceive] (AMPR-483, row N4) — the same query
      * and scopes each time, so what changes between two RECALLs of one run is what the stores
-     * hold, not what was asked. What it finds replaces [recallCell].
+     * hold, not what was asked. What the host finds replaces [recallCell], and every seat's
+     * section is replaced with it.
      *
      * The bracket and the cell carry [cycle] (AMPR-487): the cycle about to plan, or for a
      * resumed run the held cycle it finishes.
      */
     private suspend fun recall(cycle: Int = cyclesUsed + 1) {
         host.phases.withPhase(CognitivePhase.RECALL, runId, cycle) {
-            val recallPolicy = policy.recall
-            val scopes = host.descriptor.recallScopes
-            val context = host.agent.recallContextForRun(
-                task = goal,
-                scopes = scopes,
-                query = recallPolicy.query,
-                taskType = recallPolicy.taskType,
-            )
-            // AMPR-457: an explicitly empty query has no intent to hand a source, and a
-            // source asked with none is asked for everything. A null query keeps the
-            // goal's description and today's behaviour, whatever that description is.
-            val searchesNothing = recallPolicy.query?.isEmpty() == true
-
-            val found = RecalledContext(
-                fromMemory = host.agent.recallForRun(context, recallPolicy.memoryLimit),
-                fromSources = if (scopes.isEmpty() || searchesNothing) {
-                    emptyList()
-                } else {
-                    recallPolicy.sources
-                        .flatMap { source ->
-                            source.recall(
-                                intent = context.description,
-                                scopes = scopes,
-                                limit = recallPolicy.perSourceLimit,
-                            ).take(recallPolicy.perSourceLimit)
-                        }
-                        .sortedByDescending { it.score }
-                },
-            )
-
+            val (context, found) = recallAs(host)
             recalled = found.fromMemory
             recallCell = PhaseCell(
                 value = found,
@@ -639,44 +607,104 @@ internal class RosterHostedRun(
                 // digests one way whatever order the seat declared them in.
                 inputDigest = PhaseCell.digest(
                     context.description,
-                    scopes.sorted().joinToString(","),
+                    context.tags.sorted().joinToString(","),
                     context.taskType,
                 ),
                 cycle = cycle,
             )
-            // The publish result is deliberately not folded into the run, as in
-            // `ProbeSuite`: the door logs a persist failure and reports it on the bus,
-            // and a run that recalled something should go on to plan with it rather
-            // than lose the phase to the event store.
-            host.door.publish(
-                found.asRecalledEvent(
-                    agentId = host.id,
-                    context = context,
-                    runId = runId,
-                    timestamp = Clock.System.now(),
-                ),
-                runId = runId,
-            )
-            val section = found.promptSection(recallPolicy.titleClip, recallPolicy.textClip)
-            // AMPR-453: everything recalled is `External`, and the section is on every seat's
-            // prompt from here on — so a run that recalled anything has shown a model outside
-            // content by its first PLAN.
-            if (section != null) shownExternal = true
-            tellSeats(section)
+
+            val hostSection = sectionOf(found)
+            tell(host, hostSection)
+            roster.all().mapNotNull { seats[it.id] }.filter { it !== host }.forEach { seat ->
+                val section = when (policy.recall.seats) {
+                    // A run is one cognition: what the host found is the run's context, and
+                    // the seat that executes a step three phases later is the one that would
+                    // otherwise go looking for it again.
+                    SeatRecall.Shared -> hostSection
+                    SeatRecall.Own -> if (seat.canRecall) sectionOf(recallAs(seat).second) else null
+                }
+                tell(seat, section)
+            }
         }
     }
 
     /**
-     * Puts the recalled section on every seat's prompt, not only the host's.
+     * One seat's retrieval (AMPR-533): its own memory, read as that seat, and every
+     * [link.socket.ampere.memory.RecallSource] under its own scopes, with the context it
+     * asked with.
      *
-     * RECALL happens once, on the host seat, because a run is one cognition — so what
-     * it found is the *run's* context, and the seat that executes a step three phases
-     * later is exactly the one that would otherwise go looking for it again. A seat
-     * that recalled nothing is told nothing: null leaves each prompt byte-for-byte what
-     * it was.
+     * Each source is asked once, for at most [RecallPolicy.perSourceLimit] items, and only
+     * when the seat declared scopes to ask under — an unscoped corpus query is a request for
+     * the whole corpus. The sources are asked *before* the event is published, so the one
+     * `KnowledgeRecalled` this leaves behind, through the seat's own door, summarises
+     * everything the seat found rather than only the half Ampere stores.
      */
-    private fun tellSeats(section: String?) {
-        seats.values.forEach { seat -> seat.agent.recalledContext = section }
+    private suspend fun recallAs(seat: HostedSeat): Pair<MemoryContext, RecalledContext> {
+        val recallPolicy = policy.recall
+        val scopes = seat.descriptor.recallScopes
+        val context = seat.agent.recallContextForRun(
+            task = goal,
+            scopes = scopes,
+            query = recallPolicy.query,
+            taskType = recallPolicy.taskType,
+        )
+        // AMPR-457: an explicitly empty query has no intent to hand a source, and a
+        // source asked with none is asked for everything. A null query keeps the
+        // goal's description and today's behaviour, whatever that description is.
+        val searchesNothing = recallPolicy.query?.isEmpty() == true
+
+        val found = RecalledContext(
+            fromMemory = seat.agent.recallForRun(context, recallPolicy.memoryLimit),
+            fromSources = if (scopes.isEmpty() || searchesNothing) {
+                emptyList()
+            } else {
+                recallPolicy.sources
+                    .flatMap { source ->
+                        source.recall(
+                            intent = context.description,
+                            scopes = scopes,
+                            limit = recallPolicy.perSourceLimit,
+                        ).take(recallPolicy.perSourceLimit)
+                    }
+                    .sortedByDescending { it.score }
+            },
+        )
+
+        // The publish result is deliberately not folded into the run, as in
+        // `ProbeSuite`: the door logs a persist failure and reports it on the bus,
+        // and a run that recalled something should go on to plan with it rather
+        // than lose the phase to the event store.
+        seat.door.publish(
+            found.asRecalledEvent(
+                agentId = seat.id,
+                context = context,
+                runId = runId,
+                timestamp = Clock.System.now(),
+            ),
+            runId = runId,
+        )
+        return context to found
+    }
+
+    /** Whether this seat has anywhere to recall from under [SeatRecall.Own] (AMPR-533). */
+    private val HostedSeat.canRecall: Boolean
+        get() = memory != null || descriptor.recallScopes.isNotEmpty()
+
+    /** [found] as the section a prompt carries, or null when nothing was found. */
+    private fun sectionOf(found: RecalledContext): String? =
+        found.promptSection(policy.recall.titleClip, policy.recall.textClip)
+
+    /**
+     * Puts [section] on [seat]'s prompt, in place of what an earlier RECALL left there. Null
+     * leaves the prompt byte-for-byte what it is with nothing recalled.
+     *
+     * AMPR-453: everything recalled is `External`, and the section is on the prompt from here
+     * on — so a run that recalled anything, on any seat, has [readExternalContent] up by its
+     * first PLAN.
+     */
+    private fun tell(seat: HostedSeat, section: String?) {
+        if (section != null) shownExternal = true
+        seat.agent.recalledContext = section
     }
 
     /**

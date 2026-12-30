@@ -420,7 +420,8 @@ enum class RecallCadence {
      * [PerceiveCadence.EveryCycle], where a cycle can re-enter at PERCEIVE: RECALL then runs
      * again inside that cycle, before OBSERVE,
      * with the same query and scopes as at `open` (store reads and corpus queries, no model
-     * call), and leaves one more `KnowledgeRecalled` on the record. Under every other
+     * call), and leaves one more `KnowledgeRecalled` on the record — one more per seat that
+     * recalls, with [SeatRecall.Own]. Under every other
      * [PerceiveCadence] PERCEIVE runs once, so RECALL does too, and this value changes
      * nothing.
      */
@@ -621,9 +622,9 @@ enum class FieldScope {
  * guess.
  *
  * @property sources The consumer's own corpora, asked in order. Empty — the default —
- *   is a run that recalls from memory only. A source is asked once per run, during
- *   RECALL, and only when the host seat declares
- *   [HostedAgent.recallScopes][HostedAgent.recallScopes] to ask under.
+ *   is a run that recalls from memory only. A source is asked once per RECALL, and only
+ *   when the host seat declares [HostedAgent.recallScopes][HostedAgent.recallScopes] to
+ *   ask under; with [SeatRecall.Own], once for every seat that declares some.
  * @property perSourceLimit The most items any one source may contribute. Applied per
  *   source rather than across all of them, so adding a second corpus does not
  *   quietly halve the first one's share; a source that returns more than this has the
@@ -648,6 +649,8 @@ enum class FieldScope {
  *   code change, `GENERIC` otherwise). A run's own LEARN still files under the goal's
  *   bucket, so a consumer that sets this and wants to recall its own runs' lessons stores
  *   them under the same task type itself.
+ * @property seats Whose recall each seat is told (AMPR-533): the host's for all of them,
+ *   the default, or each seat's own. Everything above applies to every seat that recalls.
  */
 @AmpereStableApi
 data class RecallPolicy(
@@ -658,6 +661,7 @@ data class RecallPolicy(
     val textClip: Int = 400,
     val query: String? = null,
     val taskType: String? = null,
+    val seats: SeatRecall = SeatRecall.Shared,
 ) {
 
     init {
@@ -669,6 +673,42 @@ data class RecallPolicy(
             "a task type names a bucket; leave it null to keep the goal's"
         }
     }
+}
+
+/**
+ * Whose recall each seat of a hosted run is told (AMPR-533, the read half of AMPR-385 row
+ * H22).
+ *
+ * Neither value makes a model call, and neither changes what LEARN writes. PLAN reads the
+ * host seat's recall under both.
+ */
+@AmpereStableApi
+enum class SeatRecall {
+
+    /**
+     * The host seat recalls, from its own memory and scopes, and every seat's prompt carries
+     * what it found. The default.
+     */
+    Shared,
+
+    /**
+     * Each seat recalls for itself, and its prompt carries only what it found.
+     *
+     * Inside the one RECALL phase the host recalls as under [Shared], and then so does every
+     * other seat that has a [HostedAgent.memory] or [HostedAgent.recallScopes]: its own
+     * memory, read as that seat, and every [RecallPolicy.sources] entry under its own scopes.
+     * A seat with neither recalls nothing and is told nothing. Wherever RECALL runs again —
+     * under [RecallCadence.WithPerceive], or on a resume — every seat's does.
+     *
+     * What it costs: one memory read per seat that recalls, and one query of each source per
+     * seat that has scopes. The record holds one `KnowledgeRecalled` per seat that recalled,
+     * where [Shared] leaves one per RECALL.
+     *
+     * It separates what seats are *told*, not what they may read. Two seats sharing one store
+     * can still recall each other's PUBLIC rows, because scopes add candidates and do not
+     * filter them; give each seat a store of its own to keep them apart.
+     */
+    Own,
 }
 
 /**

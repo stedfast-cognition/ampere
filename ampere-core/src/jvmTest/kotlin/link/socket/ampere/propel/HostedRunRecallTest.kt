@@ -59,20 +59,24 @@ class HostedRunRecallTest {
     private lateinit var door: InMemoryEventDoor.Handle
     private lateinit var store: MemoryStore
 
+    /** The doer's own store, on a database of its own: nothing in [store] is in it. */
+    private lateinit var doerDoor: InMemoryEventDoor.Handle
+    private lateinit var doerStore: MemoryStore
+
     @BeforeTest
     fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         door = InMemoryEventDoor.open(agentId = SDK_ID, scope = scope)
-        store = memoryStoreOf(
-            knowledge = KnowledgeRepositoryImpl(door.database, door.driver),
-            outcomes = OutcomeMemoryRepositoryImpl(door.database),
-        )
+        store = storeOn(door)
+        doerDoor = InMemoryEventDoor.open(agentId = "$SDK_ID-doer", scope = scope)
+        doerStore = storeOn(doerDoor)
     }
 
     @AfterTest
     fun tearDown() {
         scope.cancel()
         door.close()
+        doerDoor.close()
     }
 
     /**
@@ -489,6 +493,168 @@ class HostedRunRecallTest {
     }
 
     // ========================================================================
+    // AMPR-533: whose recall each seat is told
+    // ========================================================================
+
+    /**
+     * Two seats, each with its own store and its own scopes, and a corpus that answers by
+     * scope: every seat's EXECUTE call carries what that seat recalled and nothing else.
+     */
+    @Test
+    fun `under Own each seat is told what its own memory and scopes return`() = runBlocking<Unit> {
+        storeMemory(approach = MEMORY_APPROACH, learnings = MEMORY_LEARNINGS)
+        storeMemory(DOER_APPROACH, DOER_LEARNINGS, tags = listOf(DOER_SCOPE), into = doerStore)
+        val corpus = ScopedCorpus()
+
+        val host = bothSeatsThinkSeat()
+        val doer = doerSeat()
+        val run = openRun(
+            host,
+            doer,
+            RunPolicy(recall = RecallPolicy(sources = listOf(corpus), seats = SeatRecall.Own)),
+        )
+        run.execute()
+        run.close()
+
+        assertEquals(
+            listOf(Ask(GOAL_TEXT, setOf(SCOPE), 3), Ask(GOAL_TEXT, setOf(DOER_SCOPE), 3)),
+            corpus.calls,
+            "one ask per seat with scopes, each under that seat's own",
+        )
+
+        val hostsOwn = listOf(MEMORY_APPROACH, MEMORY_LEARNINGS, corpusTitle(SCOPE))
+        val doersOwn = listOf(DOER_APPROACH, DOER_LEARNINGS, corpusTitle(DOER_SCOPE))
+        fun assertToldOnly(call: String, prompt: String, own: List<String>, others: List<String>) {
+            val section = recalledSection(prompt)
+            own.forEach { assertTrue(it in section, "$call carries '$it': $section") }
+            others.forEach { assertFalse(it in prompt, "$call does not carry '$it': $prompt") }
+        }
+        assertToldOnly("PLAN", assertNotNull(host.planPrompt()), hostsOwn, doersOwn)
+        assertToldOnly("the host's EXECUTE", host.transport.prompts.last(), hostsOwn, doersOwn)
+        assertToldOnly("the doer's EXECUTE", doer.transport.prompts.single(), doersOwn, hostsOwn)
+
+        val recalls = recalls(run.runId)
+        assertEquals(
+            listOf(HOST_ID, DOER_ID),
+            recalls.map { it.eventSource.getIdentifier() },
+            "one KnowledgeRecalled per seat, each through its own door",
+        )
+        assertEquals(listOf(setOf(SCOPE), setOf(DOER_SCOPE)), recalls.map { it.context.tags })
+        assertEquals(
+            listOf(setOf(MEMORY_APPROACH, corpusTitle(SCOPE)), setOf(DOER_APPROACH, corpusTitle(DOER_SCOPE))),
+            recalls.map { event -> event.retrievedKnowledge.map { it.approach }.toSet() },
+        )
+    }
+
+    /** The same two seats with the field unset: the host's recall is the run's, as before. */
+    @Test
+    fun `by default every seat is told what the host recalled`() = runBlocking<Unit> {
+        storeMemory(approach = MEMORY_APPROACH, learnings = MEMORY_LEARNINGS)
+        storeMemory(DOER_APPROACH, DOER_LEARNINGS, tags = listOf(DOER_SCOPE), into = doerStore)
+        val corpus = ScopedCorpus()
+
+        val host = planningSeat()
+        val doer = doerSeat()
+        val run = openRun(host, doer, RunPolicy(recall = RecallPolicy(sources = listOf(corpus))))
+        run.execute()
+        run.close()
+
+        assertEquals(listOf(setOf(SCOPE)), corpus.calls.map { it.scopes }, "only the host's scopes are read")
+        val hostSection = recalledSection(assertNotNull(host.planPrompt()))
+        assertTrue(MEMORY_APPROACH in hostSection && corpusTitle(SCOPE) in hostSection, hostSection)
+        assertFalse(DOER_APPROACH in hostSection, hostSection)
+        assertEquals(hostSection, recalledSection(doer.transport.prompts.single()), "one section, on both seats")
+        assertEquals(listOf(HOST_ID), recalls(run.runId).map { it.eventSource.getIdentifier() })
+    }
+
+    /** AMPR-524 holds per seat: whose recall it is changes only what follows the seat. */
+    @Test
+    fun `whose recall a seat is told leaves the stable part of its prompt alone`() = runBlocking<Unit> {
+        storeMemory(approach = MEMORY_APPROACH, learnings = MEMORY_LEARNINGS)
+        storeMemory(DOER_APPROACH, DOER_LEARNINGS, tags = listOf(DOER_SCOPE), into = doerStore)
+
+        val told = SeatRecall.entries.map { seats ->
+            val doer = doerSeat()
+            val run = openRun(planningSeat(), doer, RunPolicy(recall = RecallPolicy(seats = seats)))
+            run.execute()
+            run.close()
+            doer.transport.systemPrompts.single()
+        }
+
+        assertEquals(1, told.map { it.stable }.toSet().size, "one stable part under both")
+        assertTrue(told.all { RECALLED_HEADING in it.changing && RECALLED_HEADING !in it.stable })
+        assertEquals(2, told.map { it.changing }.toSet().size, "and a different recall behind it")
+    }
+
+    @Test
+    fun `under Own a seat with neither memory nor scopes recalls nothing and is told nothing`() =
+        runBlocking<Unit> {
+            storeMemory(approach = MEMORY_APPROACH, learnings = MEMORY_LEARNINGS)
+            val corpus = ScopedCorpus()
+            val host = planningSeat()
+            val doer = seat(DOER_ID, DOER_ROLE, memory = null) { "thought about it" }
+            val run = openRun(
+                host,
+                doer,
+                RunPolicy(recall = RecallPolicy(sources = listOf(corpus), seats = SeatRecall.Own)),
+            )
+            run.execute()
+            run.close()
+
+            assertEquals(listOf(setOf(SCOPE)), corpus.calls.map { it.scopes }, "nothing is asked for the doer")
+            assertFalse(RECALLED_HEADING in doer.transport.prompts.single(), "not even the host's section")
+            assertTrue(MEMORY_APPROACH in recalledSection(assertNotNull(host.planPrompt())))
+            assertEquals(listOf(HOST_ID), recalls(run.runId).map { it.eventSource.getIdentifier() })
+        }
+
+    /** Scopes ask the sources and a store is read, and a seat may have either without the other. */
+    @Test
+    fun `under Own a source is asked only for the seats that have scopes`() = runBlocking<Unit> {
+        storeMemory(DOER_APPROACH, DOER_LEARNINGS, tags = emptyList(), into = doerStore)
+        val scopesOnly = seat(DOER_ID, DOER_ROLE, scopes = setOf(DOER_SCOPE), memory = null) { "thought" }
+        val memoryOnly = seat(DOER_ID, DOER_ROLE, memory = doerStore) { "thought" }
+
+        val asked = listOf(scopesOnly, memoryOnly).map { doer ->
+            val corpus = ScopedCorpus()
+            val run = openRun(
+                planningSeat(),
+                doer,
+                RunPolicy(recall = RecallPolicy(sources = listOf(corpus), seats = SeatRecall.Own)),
+            )
+            run.execute()
+            run.close()
+            assertEquals(listOf(HOST_ID, DOER_ID), recalls(run.runId).map { it.eventSource.getIdentifier() })
+            corpus.calls.map { it.scopes }
+        }
+
+        assertEquals(listOf(listOf(setOf(SCOPE), setOf(DOER_SCOPE)), listOf(setOf(SCOPE))), asked)
+        val fromCorpus = recalledSection(scopesOnly.transport.prompts.single())
+        assertTrue(corpusTitle(DOER_SCOPE) in fromCorpus && DOER_APPROACH !in fromCorpus, fromCorpus)
+        val fromMemory = recalledSection(memoryOnly.transport.prompts.single())
+        assertTrue(DOER_APPROACH in fromMemory && "Notes on" !in fromMemory, fromMemory)
+    }
+
+    /**
+     * A host that recalled nothing plans as one that recalled nothing, whatever another seat
+     * found — but the run has put outside content on a prompt, and says so from the start.
+     */
+    @Test
+    fun `under Own another seat's recall raises readExternalContent and does not reach PLAN`() =
+        runBlocking<Unit> {
+            storeMemory(DOER_APPROACH, DOER_LEARNINGS, tags = listOf(DOER_SCOPE), into = doerStore)
+            val host = planningSeat(scopes = emptySet())
+            val run = openRun(host, doerSeat(), RunPolicy(recall = RecallPolicy(seats = SeatRecall.Own)))
+            assertTrue(run.readExternalContent, "up before anything ran")
+            run.execute()
+            run.close()
+
+            val plan = assertNotNull(host.planPrompt())
+            assertFalse(RECALLED_HEADING in plan, plan)
+            assertTrue("$KNOWLEDGE_BLOCK\nNo relevant past knowledge available." in plan, plan)
+            assertEquals(listOf(0, 1), recalls(run.runId).map { it.resultsFound }, "the host looked and found nothing")
+        }
+
+    // ========================================================================
     // Fixture
     // ========================================================================
 
@@ -500,6 +666,18 @@ class HostedRunRecallTest {
         override suspend fun recall(intent: String, scopes: Set<String>, limit: Int): List<Recalled> {
             calls += Ask(intent, scopes, limit)
             return items.toList()
+        }
+    }
+
+    /** A [RecallSource] whose one item names the scopes it was asked under. */
+    private class ScopedCorpus : RecallSource {
+
+        val calls: MutableList<Ask> = CopyOnWriteArrayList()
+
+        override suspend fun recall(intent: String, scopes: Set<String>, limit: Int): List<Recalled> {
+            calls += Ask(intent, scopes, limit)
+            val title = corpusTitle(scopes.single())
+            return listOf(Recalled(id = title, title = title, text = "saved", score = 0.5))
         }
     }
 
@@ -531,11 +709,29 @@ class HostedRunRecallTest {
             planJson(planStep("Think about the retry policy", null, DOER_ROLE.value))
         }
 
+    /** The host seat, planning one tool-less step for itself after the doer's: both seats EXECUTE. */
+    private fun bothSeatsThinkSeat(): Seat = seat(HOST_ID, HOST_ROLE, setOf(SCOPE)) {
+        planJson(
+            planStep("Think about the retry policy", null, DOER_ROLE.value),
+            planStep("Think about the upload", null, HOST_ROLE.value),
+        )
+    }
+
+    /** The doer with a store and a scope of its own. */
+    private fun doerSeat(): Seat =
+        seat(DOER_ID, DOER_ROLE, scopes = setOf(DOER_SCOPE), memory = doerStore) { "thought about it" }
+
+    private fun storeOn(handle: InMemoryEventDoor.Handle): MemoryStore = memoryStoreOf(
+        knowledge = KnowledgeRepositoryImpl(handle.database, handle.driver),
+        outcomes = OutcomeMemoryRepositoryImpl(handle.database),
+    )
+
     private fun seat(
         id: String,
         role: RoleId,
         scopes: Set<String> = emptySet(),
         sparks: List<Spark> = emptyList(),
+        memory: MemoryStore? = store,
         answering: () -> String,
     ): Seat {
         val transport = CountingUpstreamLlmClient(
@@ -549,7 +745,7 @@ class HostedRunRecallTest {
                 charter = "You are the ${role.value} of this run.",
                 aiConfiguration = AI_CONFIGURATION,
                 upstreamLlmClient = transport,
-                memory = store,
+                memory = memory,
                 recallScopes = scopes,
             ),
             transport = transport,
@@ -578,8 +774,9 @@ class HostedRunRecallTest {
         learnings: String,
         taskType: String = MemoryTaskTypes.GENERIC,
         tags: List<String> = listOf(SCOPE),
+        into: MemoryStore = store,
     ) {
-        store.knowledge.storeKnowledge(
+        into.knowledge.storeKnowledge(
             knowledge = Knowledge.FromOutcome(
                 outcomeId = "outcome-under-test",
                 approach = approach,
@@ -604,6 +801,9 @@ class HostedRunRecallTest {
         return prompt.substringAfter(RECALLED_HEADING).substringBefore("\n<<<END DATA>>>")
     }
 
+    private fun recalls(runId: String): List<MemoryEvent.KnowledgeRecalled> =
+        rows(runId).mapNotNull { decode(it) as? MemoryEvent.KnowledgeRecalled }
+
     private fun rows(runId: String): List<EventStore> =
         door.database.eventStoreQueries.getEventsByRunId(runId).executeAsList()
 
@@ -615,6 +815,7 @@ class HostedRunRecallTest {
         const val HOST_ID = "seat-host"
         const val DOER_ID = "seat-doer"
         const val SCOPE = "recipes"
+        const val DOER_SCOPE = "uploads"
         const val GOAL_TEXT = "Add a retry to the uploader"
         const val ARC_TASK_TYPE = "arc-capture"
         const val RECALLED_HEADING = "# Recalled context"
@@ -622,6 +823,8 @@ class HostedRunRecallTest {
 
         const val MEMORY_APPROACH = "Retried the upload with a capped backoff"
         const val MEMORY_LEARNINGS = "Three attempts was enough; the fourth never helped"
+        const val DOER_APPROACH = "Read the server's retry header first"
+        const val DOER_LEARNINGS = "The header already said how long to wait"
         const val DOC_TITLE = "Uploader runbook"
         const val DOC_TEXT = "The uploader retries on 503 and gives up on 400"
         const val DOC_SOURCE = "runbooks/uploader.md"
@@ -635,6 +838,8 @@ class HostedRunRecallTest {
         const val LONG_LEARNINGS = "A learning\nsplit over lines\nand far longer than the clip allows"
         const val LONG_TITLE = "A document title that also runs on past the clip"
         const val LONG_TEXT = "Saved text\nwith newlines in it\nand plenty more characters than fit"
+
+        fun corpusTitle(scope: String): String = "Notes on $scope"
 
         val HOST_ROLE = RoleId("planner")
         val DOER_ROLE = RoleId("scout")

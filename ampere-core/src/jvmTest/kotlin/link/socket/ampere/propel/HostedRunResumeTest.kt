@@ -225,6 +225,26 @@ class HostedRunResumeTest {
             assertEquals(CLERK_ID, heldCompletions.last().eventSource.getIdentifier(), "through its own seat's door")
         }
 
+    /** AMPR-533: the corpus may have moved for any seat while the person decided, not only the host. */
+    @Test
+    fun `resume with Completed runs every seat's recall again under SeatRecall Own`() = runBlocking<Unit> {
+        val policy = RunPolicy(planGate = gate, recall = RecallPolicy(seats = SeatRecall.Own))
+        val host = hostSeat { planJson(sendStep(), fileStep()) }
+        val runHost = runHost()
+        val held = openRun(host, runHost = runHost, policy = policy)
+        held.execute()
+        held.close()
+        val seats = listOf(HOST_ID, SCOUT_ID, CLERK_ID)
+        fun recalledBy() = events(held.runId).filterIsInstance<MemoryEvent.KnowledgeRecalled>()
+            .map { it.eventSource.getIdentifier() }
+        assertEquals(seats, recalledBy())
+
+        val resumed = resume(runHost, held.runId, host, HoldResolution.Completed(HELD_RESULT), policy = policy)
+        assertEquals(seats + seats, recalledBy())
+        resumed.execute()
+        resumed.close()
+    }
+
     @Test
     fun `resume makes no PERCEIVE call, no PLAN call for the held cycle, and does not call the plan gate`() =
         runBlocking<Unit> {
