@@ -126,7 +126,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
    EXECUTE dispatches every step through `dispatchPlanStep` (`propel/StepDispatch.kt`),
    the function the Arc path reaches through `SparkBasedAgent.executePlanStep`. Tool
    narrowing, the Breaker's admission, reasoning steps, prior results and inline
-   arguments therefore have one definition. After each cycle that executed something,
+   arguments therefore have one definition. The walk itself is `PlanExecutor`'s on both: how
+   many steps run at once is a parameter of it (AMPR-549), never a second loop in `propel/`.
+   The Arc's overloads run one. After each cycle that executed something,
    the run asks `GoalCompletion` (`propel/GoalCompletion.kt`) whether that cycle's
    outcome completes the goal. That is the same function, with the same deterministic
    default, that `FlowPhase` asks after each agent's tick. There is no second planner.
@@ -264,7 +266,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     LEARN files no success for it; a hold outranks an earlier
     cycle's failure because it is why the run ended. The stop lives in `PlanExecutor`,
     so every walk of a plan obeys it; the run only declines to plan again. A run where
-    no tool holds is unchanged, event for event.
+    no tool holds is unchanged, event for event. When steps overlap (invariant 35) "every later
+    step" is every step not yet started: the ones running finish, and keep their outcomes.
 17. **A failed step skips only its dependents; a run that did part of its work is
     `Partial`** (AMPR-450, row H20 (a) and (b) as ruled on 2026-10-11). The planner's
     `requiresPreviousStep` is parsed into `Task.Step.dependsOn`: `true` is a dependency on
@@ -300,7 +303,9 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     of a `Task.CodeChange` goal have no `dependsOn`, so they are handed everything and the
     planner is not asked. The default, `StepResults.All`, hands every step every result and
     leaves the plan prompt byte-identical, because a consumer's tool may read
-    `ExecutionRequest.priorResults` for itself.
+    `ExecutionRequest.priorResults` for itself. `Dependencies` is also what lets steps run
+    together (invariant 35), where a step waits for its parents to *end*, whatever they ended as,
+    and is then run or skipped by the rule above.
 18. **A run says whether it has shown a model outside content** (AMPR-453, row H24).
     Every step result carries a `ContentOrigin`: the tool's `resultOrigin` — `External`
     unless a `FunctionTool` declares `Own`, never `Own` for an MCP tool — and for a
@@ -354,6 +359,13 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     **A reached quota stops steps, not the loop**: the cycle's goal question and LEARN, and one
     PLAN call for each cycle left under `cycles`, still run, so a run can pass its token or USD
     quota by what they spend.
+    **When steps overlap** (invariant 35) admissions are taken one at a time (`StepAdmissions`),
+    and a step quota, a consumer's `Quota.Count` over steps included, counts the steps admitted
+    and not yet on the record beside the ones on it, each once by step id. So `steps = n` lets
+    exactly `n` run. A run-wide token, USD or wall-clock quota has nothing to count for a step
+    still running, so every step in flight can carry the run past it, where one at a time only
+    the last admitted step can. A seat's own quota is as exact as it is one at a time, because a
+    seat never runs two steps at once.
 20. **A held run's record is kept beside its events, and bookkeeping never decodes it**
     (AMPR-430, row H30). `HeldRunStore` keeps one `HeldRun` per run id — what the run
     *was going to do*, which no event carries — in the `HeldRunStore` table (`14.sqm`).
@@ -459,7 +471,10 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     are not sent to `PlanGate.review` again; RECALL and OBSERVE run again, and neither
     calls a model. A step whose arguments change at dispatch still goes to
     `reviewChangedStep` (invariant 22), and consent is checked at every tool call, as on
-    any dispatch. `plan` is the steps after the held one; `execute()` walks them with
+    any dispatch. `plan` is the approved plan's steps with no settled outcome — the ones `PlanExecutor`
+    never started (`PlanExecutor.neverStarted`), which when steps run one at a time are the
+    steps after the held one, and when they overlap (invariant 35) leave out a sibling that
+    finished while the other held; `execute()` walks them with
     the approved plan's indices (`PlanExecutor`'s partial walk) and folds the held cycle
     whole, then continues exactly as after any cycle — more cycles while the cap allows,
     each later PLAN shown every result before the hold and after, or another hold.
@@ -589,6 +604,27 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     `execution` sends the requests it would have sent. The `execution` copied onto a plan's
     steps is the record of what each was meant to run at, and nothing routes on it. The role
     a seat's prompts state is unchanged. See [CognitiveRelay](cognitive-relay.md).
+35. **Independent steps run together only when the consumer says so, and under the rules of a
+    run that walks one at a time** (AMPR-549). `RunPolicy.maxConcurrentSteps` is 1 by default,
+    and at 1 a run is what it was, event for event. Above 1 it needs `StepResults.Dependencies`
+    (refused at construction otherwise, because under `All` a step is owed the results of steps
+    still running), and `PlanExecutor` walks the ready set: a step is ready once every earlier
+    step its `dependsOn` names has ended, and ready steps start in plan order up to the limit. A
+    step that is not a `Task.Step` cannot name a parent and waits for every step before it.
+    Three things keep a ready step waiting without holding up the ready ones behind it: the
+    limit; its **seat**, which runs one step at a time, because a seat is one agent with one
+    spark stack and one phase bracket; and its **tool**, which runs beside other steps only when
+    it declares `Tool.concurrentSafe` — false by default, never true for an `McpTool`, never to
+    be declared by a tool that can hold — and otherwise runs alone. A hold, a reached quota, a
+    refusal no retry can help or a cancellation starts nothing new; steps in flight finish, each
+    leaves its completed pair, and the rest are `Skipped` with the reason they always had. A
+    stop at the gate skips every later step in `dispatch`, as it does one at a time. One
+    `reviewChangedStep` is outstanding at a time, and a step waiting its turn behind one that
+    stopped the run is skipped without being asked about. Outcomes join `results`, a step's
+    `priorResults` and the fold in **plan order**, whatever order the steps ended in; the
+    record's pairs interleave, and `stepIndex` tells them apart. The run opens no scope and
+    picks no dispatcher: the steps are children of the caller's `execute()`. What a step changes
+    about the run it changes under the run's one lock (`RosterHostedRun.locked`).
 
 ## How it composes
 
@@ -750,7 +786,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
 | `HostedAgent` | Who fills a seat: id, role, sparks, charter (overrides the role's `instructions`, invariant 32), `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies), `outputBudgets: OutputBudgets` — the output caps of this seat's own PERCEIVE, PLAN, LEARN and reasoning-step calls, 500 / 1,000 / 1,000 / 4,000 by default (AMPR-546) |
 | `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`, `usage()` (what the run has cost so far; invariant 33). `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
-| `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17), `verdicts` (`VerdictPolicy`: `Record` by default; `Correct` lets a verifier's `Violated` act, invariant 11) |
+| `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17), `verdicts` (`VerdictPolicy`: `Record` by default; `Correct` lets a verifier's `Violated` act, invariant 11), `maxConcurrentSteps` (1 by default; above 1 needs `Dependencies`, invariant 35) |
 | `RunRule` | `rule: Rule`, `hardness: Hardness`, `origin: String` — one consumer rule every step of the run is admitted against (AMPR-512). `origin` (`"principal"`, `"group"`, an Arc id) is carried, never interpreted, and not on the record: `StepAdmitted` names the rule by `Breaker.ruleName`. `Breaker.canEvaluate(rule)` says which kinds `open` accepts |
 | `PhaseCadence` / `PerceiveCadence` / `RecallCadence` / `LearnCadence` | When PERCEIVE, RECALL and LEARN run again inside a run (AMPR-481, row N4; AMPR-483, rows N3–N5; AMPR-484, row N8). `PerceiveCadence { OncePerRun, Record, WhenDrifted(moveAbove), EveryCycle, WhenMoved }` and `LearnCadence { AtClose, Record, WhenLesson(keepAbove), EveryCycle }` are sealed so acting values arrive without a break; `RecallCadence { OncePerRun, WithPerceive }`. `Record` is one decision call per executed cycle on the host seat carrying up to two questions; nothing moves and `RunResult` is identical. `WhenDrifted(moveAbove)` — `moveAbove` strictly in (0, 1), no default — is the same one call, read by `DriftReceptor`, plus one PERCEIVE model call for every cycle whose verdict was not `Holds`; `PerceiveCadence.EveryCycle` is one PERCEIVE per executed cycle with no judge; `PerceiveCadence.WhenMoved` — the recommended first acting value (AMPR-487) — is no decision call for drift and one PERCEIVE for every cycle after which the Field moved, its verdict from the judgeless `DriftReceptor`, with the lesson question, if asked, in a request of its own; `WithPerceive` is one RECALL beside every re-run PERCEIVE. `LearnCadence.WhenLesson(keepAbove)` — `keepAbove` strictly in (0, 1), no default — is the same one call again, the lesson question riding in the receptor's request, plus one deterministic knowledge row per seat that ran in a successful cycle whose `p(true)` reached the threshold, tagged `cycle:<n>`; `LearnCadence.EveryCycle` is those rows after every successful cycle with no judge. Neither touches the close-time LEARN. `open` refuses `Record`, `WhenDrifted` and `WhenLesson` on a host seat with no transport, and `Record`, `WhenDrifted` and `WhenMoved` with `FieldScope.Off` or a host with no `FieldService`; `WhenMoved` needs no transport, and the two `EveryCycle`s need nothing |
 | `DriftReceptor` | `internal class DriftReceptor(reasoning, moveAbove: Double?, clip, alsoAsk) : Probe<RunDrift>` (`propel/DriftReceptor.kt`, AMPR-483): the decision-backed probe of AMPR-381 J6. `evaluate` is `Holds` with no call for an empty delta, `Violated` with no call for a delta of only `PROTECTED` rows, else one `decide` under OBSERVE read against `moveAbove` — `Violated` at or above, `Holds` below — and `Undetermined(EVIDENCE_UNREADABLE)` for a self-reported or missing distribution or a transport that threw. Evaluated inside a `ProbeSuite` over the host's door under the run id; the lesson question rides in `alsoAsk` and comes back on `judgments`. A null `moveAbove` is no judge (`WhenMoved`, AMPR-487): the first two rules hold, any other non-empty delta is `Violated("moved: n changes …")`, nothing is asked, and `alsoAsk` must be empty |
@@ -844,6 +880,20 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
 
 ## Anti-patterns
 
+- **Counting a step quota from the record alone when steps can overlap.** A step that has been
+  admitted and has not ended is on no `PlanStepCompleted`, so two steps admitted together each
+  read a spend that lets them through. Counting in-flight steps in a separate number is wrong
+  too: it is decremented before or after the completion lands, and either way there is a moment
+  the step is counted by neither or by both. `StepAdmissions` keeps step ids and the Breaker
+  takes the union (AMPR-549).
+- **Declaring `concurrentSafe` on a tool that can hold.** Its siblings keep working after the
+  person has been asked, and a second such tool leaves a second hold. The run copes, by holding
+  again on the second as soon as the first is resolved, but the person is asked twice (AMPR-549).
+- **Taking "the steps after the held one" as what a resume has left to run.** That is only true
+  one step at a time; with overlap it runs a finished sibling twice (AMPR-549).
+- **Reading a seat's live tools while its step runs.** `effectiveTools` reads a spark stack the
+  step is changing. The run places every step on its seat before the walk (`overlapRule`), and
+  reads that (AMPR-549).
 - **Putting the same text in a role's `instructions` and in one of its seat's `sparks`.** The
   run stacks both, so the text reaches every prompt of the seat twice. Only a `charter`
   replaces the instructions; a spark is added after them (AMPR-552).

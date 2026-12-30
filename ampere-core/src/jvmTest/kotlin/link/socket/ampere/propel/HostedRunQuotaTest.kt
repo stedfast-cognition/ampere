@@ -8,6 +8,7 @@ import com.aallam.openai.api.chat.ChatRole
 import com.aallam.openai.api.core.Usage
 import com.aallam.openai.api.model.ModelId
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
 import link.socket.ampere.agents.domain.event.PlanEvent
@@ -239,6 +241,65 @@ class HostedRunQuotaTest {
         assertTrue(result.stepOutcomes.all { it is StepOutcome.Success }, "${result.stepOutcomes}")
     }
 
+    /** AMPR-549: the record cannot see a step in flight, so the run counts those itself. */
+    @Test
+    fun `with a step quota of two and three ready steps exactly two run`() = runBlocking<Unit>(Dispatchers.Default) {
+        val transport = MeteredUpstreamLlmClient(
+            stepSeats = listOf(HOST_ROLE, SCOUT_ROLE, WRITER_ROLE),
+            // Long enough that all three would be running together were the third let in.
+            takes = 300,
+        )
+
+        val run = openRun(
+            transport,
+            RunPolicy(
+                quotas = RunQuotas(steps = 2),
+                stepResults = StepResults.Dependencies,
+                maxConcurrentSteps = 3,
+            ),
+            scout = transport,
+            writer = transport,
+        )
+        val result = run.execute()
+        run.close()
+
+        assertEquals(2, transport.stepCalls)
+        assertEquals(2, transport.mostAtOnce, "the two that ran, ran together")
+        assertEquals(RunStatus.Partial, result.status)
+        assertEquals(2, result.stepOutcomes.count { it is StepOutcome.Success })
+        val tripped = result.stepOutcomes.filterIsInstance<StepOutcome.Failure>().single()
+        assertEquals("Quota.Count:steps", tripped.tripped?.rule)
+        assertTrue(tripped.error.contains("has 2 running"), tripped.error)
+        assertTrue(tripped.isCritical, "a quota the steps in flight will reach is reached")
+    }
+
+    @Test
+    fun `a seat's own quota stops that seat and not the steps running beside it`() =
+        runBlocking<Unit>(Dispatchers.Default) {
+            val host = MeteredUpstreamLlmClient(stepSeats = listOf(SCOUT_ROLE, SCOUT_ROLE, HOST_ROLE))
+            val scout = MeteredUpstreamLlmClient()
+
+            val run = openRun(
+                host,
+                RunPolicy(
+                    quotas = RunQuotas(seats = listOf(SeatQuota(role = SCOUT_ROLE, tokens = STEP_TOKENS))),
+                    stepResults = StepResults.Dependencies,
+                    maxConcurrentSteps = 3,
+                ),
+                scout = scout,
+            )
+            val result = run.execute()
+            run.close()
+
+            assertEquals(1, scout.stepCalls)
+            assertEquals(1, host.stepCalls)
+            assertTrue(result.stepOutcomes[0] is StepOutcome.Success)
+            val tripped = result.stepOutcomes[1] as StepOutcome.Failure
+            assertEquals("Quota.Tokens:${SCOUT_ROLE.value}", tripped.tripped?.rule)
+            assertTrue(!tripped.isCritical)
+            assertTrue(result.stepOutcomes[2] is StepOutcome.Success)
+        }
+
     // ========================================================================
     // Fixture
     // ========================================================================
@@ -250,8 +311,13 @@ class HostedRunQuotaTest {
      */
     private class MeteredUpstreamLlmClient(
         private val stepSeats: List<RoleId> = listOf(HOST_ROLE, HOST_ROLE, HOST_ROLE),
+        private val takes: Long = 0,
         private val onStep: () -> Unit = {},
     ) : UpstreamLlmClient {
+
+        private val atOnce = AtomicInteger()
+        private val most = AtomicInteger()
+        val mostAtOnce: Int get() = most.get()
 
         private val stepPrompts = CopyOnWriteArrayList<String>()
 
@@ -289,6 +355,9 @@ class HostedRunQuotaTest {
             }
             if (isStep) {
                 stepPrompts += prompt
+                most.accumulateAndGet(atOnce.incrementAndGet(), ::maxOf)
+                delay(takes)
+                atOnce.decrementAndGet()
                 onStep()
             }
             return ChatCompletion(
@@ -321,12 +390,13 @@ class HostedRunQuotaTest {
             answers.decide(request, configuration).copy(usage = TokenUsage(inputTokens = 1, outputTokens = 0))
     }
 
-    /** One run, with a second seat on [scout]'s transport when there is one. */
+    /** One run, with a seat more for each of [scout]'s and [writer]'s transports there is. */
     private suspend fun openRun(
         transport: UpstreamLlmClient,
         policy: RunPolicy,
         scout: UpstreamLlmClient? = null,
         judge: UpstreamDecisionClient? = null,
+        writer: UpstreamLlmClient? = null,
     ): HostedRun =
         rosterRunHost(createEventApi = door::doorFor, agentScope = scope).open(
             roster = RosterConfig(
@@ -334,6 +404,7 @@ class HostedRunQuotaTest {
                 roles = listOf(
                     RoleConfig(id = HOST_ROLE, title = "Host", instructions = PROMPT),
                     RoleConfig(id = SCOUT_ROLE, title = "Scout", instructions = PROMPT),
+                    RoleConfig(id = WRITER_ROLE, title = "Writer", instructions = PROMPT),
                 ),
             ),
             seats = buildMap {
@@ -359,6 +430,17 @@ class HostedRunQuotaTest {
                         ),
                     )
                 }
+                writer?.let {
+                    put(
+                        WRITER_ROLE,
+                        HostedAgent(
+                            id = WRITER_ID,
+                            role = WRITER_ROLE,
+                            aiConfiguration = AI_CONFIGURATION,
+                            upstreamLlmClient = it,
+                        ),
+                    )
+                }
             },
             goal = goal(GOAL_TEXT),
             tools = emptySet(),
@@ -373,6 +455,7 @@ class HostedRunQuotaTest {
         const val SDK_ID = "hosted-run-quota-test-sdk"
         const val HOST_ID = "seat-host"
         const val SCOUT_ID = "seat-scout"
+        const val WRITER_ID = "seat-writer"
         const val GOAL_TEXT = "Summarise the retry policy"
 
         const val STEP_INPUT_TOKENS = 400
@@ -388,6 +471,7 @@ class HostedRunQuotaTest {
         val START: Instant = Instant.parse("2026-10-11T12:00:00Z")
         val HOST_ROLE = RoleId("planner")
         val SCOUT_ROLE = RoleId("scout")
+        val WRITER_ROLE = RoleId("writer")
         val PROMPT = PromptRef(id = "test-prompt", version = 1)
         val AI_CONFIGURATION = AIConfiguration_Default(
             provider = AIProvider_Anthropic,

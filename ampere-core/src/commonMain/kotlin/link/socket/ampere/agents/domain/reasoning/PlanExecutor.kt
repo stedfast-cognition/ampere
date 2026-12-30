@@ -2,7 +2,17 @@ package link.socket.ampere.agents.domain.reasoning
 
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
@@ -17,6 +27,7 @@ import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.domain.outcome.TrippedRule
 import link.socket.ampere.agents.domain.outcome.originOfAll
 import link.socket.ampere.agents.domain.task.Task
+import link.socket.ampere.agents.domain.task.TaskId
 import link.socket.ampere.agents.domain.task.planStepDescription
 import link.socket.ampere.agents.domain.task.planStepSeat
 import link.socket.ampere.agents.events.api.AgentEventApi
@@ -28,11 +39,12 @@ import link.socket.ampere.llm.UpstreamRefusal
  * Orchestrates the execution of multi-step plans.
  *
  * This component handles the "Operate" phase of the PROPEL cognitive loop,
- * managing the sequential execution of plan steps with proper error handling,
+ * managing the execution of plan steps with proper error handling,
  * step tracking, and outcome aggregation.
  *
  * Features:
- * - Sequential step execution with dependency tracking
+ * - Sequential step execution with dependency tracking, and for a hosted run that asks
+ *   for it, a ready-set walk that runs independent steps together (AMPR-549)
  * - Critical failure detection and early termination
  * - A held step — one waiting on a person — ends the walk too (AMPR-425)
  * - Step outcome collection for analysis
@@ -146,10 +158,44 @@ class PlanExecutor(
         totalSteps: Int,
         earlierStepOutcomes: List<StepOutcome>,
         stepExecutor: suspend (Task, StepContext) -> StepResult,
+    ): PlanExecutionResult = execute(
+        plan = plan,
+        priorResults = priorResults,
+        stepIndices = plan.tasks.indices.map { firstStepIndex + it },
+        totalSteps = totalSteps,
+        earlierStepOutcomes = earlierStepOutcomes,
+        stepExecutor = stepExecutor,
+    )
+
+    /**
+     * The walk the other overloads are cases of, for a hosted run (AMPR-549): the steps of
+     * [plan] may be any of the approved plan's, and may run together.
+     *
+     * With [maxConcurrentSteps] at 1 the steps run in plan order, each in the caller's own
+     * coroutine. Above 1 it is a ready-set walk ([walkReadySteps]).
+     *
+     * @param stepIndices Where each of [plan]'s steps stood in the approved plan, counted from
+     *   0. Not always a run of consecutive numbers: when steps overlap, the ones left after a
+     *   hold are not only the ones after it.
+     * @param maxConcurrentSteps The most steps running at once.
+     * @param mayOverlap Whether two steps may run at the same time. Asked of a step that is
+     *   ready against each one running, and only above a limit of 1.
+     */
+    internal suspend fun execute(
+        plan: Plan,
+        priorResults: List<StepOutcome>,
+        stepIndices: List<Int>,
+        totalSteps: Int,
+        earlierStepOutcomes: List<StepOutcome>,
+        maxConcurrentSteps: Int = 1,
+        mayOverlap: (Task, Task) -> Boolean = { _, _ -> true },
+        stepExecutor: suspend (Task, StepContext) -> StepResult,
     ): PlanExecutionResult {
+        require(maxConcurrentSteps >= 1) { "a walk runs at least one step at a time; got $maxConcurrentSteps" }
+        require(stepIndices.size == plan.tasks.size) {
+            "every step has its place in the approved plan; got ${stepIndices.size} for ${plan.tasks.size} step(s)"
+        }
         val startTime = Clock.System.now()
-        val stepOutcomes = mutableListOf<StepOutcome>()
-        val context = MutableStepContext(priorResults)
 
         // Handle empty or non-task plans
         if (plan !is Plan.ForTask || (plan.tasks.isEmpty() && earlierStepOutcomes.isEmpty())) {
@@ -166,82 +212,15 @@ class PlanExecutor(
                     origin = ContentOrigin.Own,
                 ),
                 stepOutcomes = emptyList(),
-                context = context.toImmutable(),
+                context = MutableStepContext(priorResults).toImmutable(),
             )
         }
 
-        // Execute steps sequentially
-        for ((offset, step) in plan.tasks.withIndex()) {
-            val index = firstStepIndex + offset
-            val stepStartTime = Clock.System.now()
-            publishStepStarted(plan, step, index, totalSteps, stepStartTime)
-
-            // The step runs with its plan in its context, which is how the admission
-            // `dispatchPlanStep` records before the step runs names the plan (AMPR-472).
-            // What the step executor returned is kept even when the walk was cancelled
-            // while it ran: leaving `withContext` would otherwise swap that answer — a
-            // hosted run's "cancelled before completing" — for the cancellation, and the
-            // record of where the walk stopped would read differently than it did.
-            var returned: StepResult? = null
-            val stepResult = try {
-                withContext(PlanWalk(plan.id)) {
-                    stepExecutor(step, context.toImmutable()).also { returned = it }
-                }
-            } catch (e: Exception) {
-                returned ?: StepResult.failure(
-                    description = "Execute step ${step.id}",
-                    error = "Exception during step execution: ${e.message}",
-                    isCritical = true,
-                )
-            }
-
-            // Convert StepResult to StepOutcome
-            val stepOutcome = stepResult.toStepOutcome(
-                stepId = step.id,
-                startTimestamp = stepStartTime,
-                endTimestamp = Clock.System.now(),
-            )
-            stepOutcomes.add(stepOutcome)
-            publishStepCompleted(plan, step, index, totalSteps, stepOutcome)
-
-            // AMPR-408: the next step's executor — and so the parameter prompt of
-            // whatever tool it nominates — sees what this one produced.
-            context.addResult(stepOutcome)
-
-            // Update context with any values from this step
-            stepResult.contextUpdates.forEach { (key, value) ->
-                context.set(key, value)
-            }
-
-            // Stop on a critical failure, or on a hold. A held step is waiting on a person,
-            // so the steps after it would be handed an output that does not exist yet
-            // (AMPR-425). The stop is here rather than in any one caller so that every
-            // walk of a plan obeys it.
-            val skipReason = when {
-                stepOutcome is StepOutcome.Failure && stepOutcome.isCritical ->
-                    "Skipped due to critical failure in step ${index + 1}"
-                stepOutcome is StepOutcome.Held ->
-                    "Skipped: step ${index + 1} is held (${stepOutcome.reason})"
-                else -> null
-            }
-            if (skipReason != null) {
-                // Mark remaining steps as skipped. A skip inherits the origin of the step
-                // that caused it: a held reason is the tool's own text and is quoted into
-                // the skip's (AMPR-453).
-                for (remainingIndex in (offset + 1) until plan.tasks.size) {
-                    val remainingStep = plan.tasks[remainingIndex]
-                    stepOutcomes.add(
-                        StepOutcome.Skipped(
-                            id = remainingStep.id,
-                            stepDescription = "Execute step ${remainingStep.id}",
-                            timestamp = Clock.System.now(),
-                            reason = skipReason,
-                            origin = stepOutcome.origin,
-                        ),
-                    )
-                }
-                break
-            }
+        val walk = PlanSteps(plan, priorResults, stepIndices, totalSteps, stepExecutor)
+        val (stepOutcomes, context) = if (maxConcurrentSteps == 1) {
+            walkInOrder(walk)
+        } else {
+            walkReadySteps(walk, maxConcurrentSteps, mayOverlap)
         }
 
         // Build overall outcome
@@ -301,6 +280,198 @@ class PlanExecutor(
             context = context.toImmutable(),
         )
     }
+
+    /** Runs the steps one at a time, in plan order, in the caller's own coroutine. */
+    private suspend fun walkInOrder(walk: PlanSteps): WalkedPlan {
+        val stepOutcomes = mutableListOf<StepOutcome>()
+        val context = MutableStepContext(walk.priorResults)
+
+        for (offset in walk.tasks.indices) {
+            val startedAt = Clock.System.now()
+            publishStepStarted(walk.plan, walk.tasks[offset], walk.stepIndices[offset], walk.totalSteps, startedAt)
+            val settled = runStep(walk, offset, startedAt, context.toImmutable())
+            stepOutcomes += settled.outcome
+            context.take(settled)
+
+            val stop = stopAfter(settled.outcome, walk.stepIndices[offset]) ?: continue
+            walk.tasks.drop(offset + 1).mapTo(stepOutcomes) { it.neverStarted(stop) }
+            break
+        }
+        return WalkedPlan(stepOutcomes, context)
+    }
+
+    /**
+     * Runs independent steps together (AMPR-549).
+     *
+     * A step is ready once every step it depends on has ended, whatever it ended as: what a
+     * failed parent costs is the step executor's decision, as it is in order. Ready steps
+     * start in plan order, up to [maxConcurrentSteps] at once, and one that [mayOverlap] keeps
+     * from starting beside what is running does not hold up the ready ones after it.
+     *
+     * A step depends on what its `Task.Step.dependsOn` names among the steps *before* it. One
+     * the plan does not hold, or holds later, is no reason to wait, so a walk always has a step
+     * it can start and cannot deadlock. A step of any other type cannot say what it depends on,
+     * and waits for every step before it.
+     *
+     * A critical failure or a hold starts nothing new, and neither does a cancelled scope. The
+     * steps running finish, and each leaves its completed pair; the ones never started are
+     * skipped for the first stop there was. Outcomes, and what each step is handed, are in plan
+     * order whatever order the steps ended in.
+     *
+     * One coroutine — this one — decides what starts and publishes each step's start, so starts
+     * are on the record in the order they were made. The steps run on the caller's dispatcher.
+     * They start [CoroutineStart.ATOMIC], because by then the start is on the record, and a
+     * cancellation landing between the two would leave it without its completion.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
+    private suspend fun walkReadySteps(
+        walk: PlanSteps,
+        maxConcurrentSteps: Int,
+        mayOverlap: (Task, Task) -> Boolean,
+    ): WalkedPlan {
+        val tasks = walk.tasks
+        val parents = tasks.indices.map(walk::parentsOf)
+        val settled = arrayOfNulls<SettledStep>(tasks.size)
+        val finished = Channel<Int>(Channel.UNLIMITED)
+        val waiting = tasks.indices.toMutableList()
+        val running = mutableListOf<Int>()
+        val ended = mutableSetOf<Int>()
+        var stop: WalkStop? = null
+
+        fun end(offset: Int) {
+            running -= offset
+            ended += offset
+            if (stop == null) stop = settled[offset]?.let { stopAfter(it.outcome, walk.stepIndices[offset]) }
+        }
+
+        fun nextToStart(): Int? {
+            if (stop != null || running.size >= maxConcurrentSteps) return null
+            return waiting.firstOrNull { offset ->
+                ended.containsAll(parents[offset]) && running.all { mayOverlap(tasks[it], tasks[offset]) }
+            }
+        }
+
+        try {
+            coroutineScope {
+                while (true) {
+                    // Everything already finished is read before anything starts, so a stop
+                    // that has happened is seen by the next start and not by the one after.
+                    while (true) end(finished.tryReceive().getOrNull() ?: break)
+
+                    val offset = nextToStart()
+                    if (offset == null) {
+                        if (running.isEmpty()) break
+                        end(finished.receive())
+                        continue
+                    }
+
+                    ensureActive()
+                    waiting -= offset
+                    running += offset
+                    val context = contextOver(walk, ended.sorted().mapNotNull { settled[it] }).toImmutable()
+                    val startedAt = Clock.System.now()
+                    publishStepStarted(walk.plan, tasks[offset], walk.stepIndices[offset], walk.totalSteps, startedAt)
+                    launch(start = CoroutineStart.ATOMIC) {
+                        settled[offset] = runStep(walk, offset, startedAt, context)
+                        finished.trySend(offset)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            // The caller's own cancellation is reported as it is in order: by what the steps it
+            // reached ended as, with the caller left to notice its scope is dead.
+            if (currentCoroutineContext().isActive) throw e
+        }
+
+        val stoppedBy = stop
+            ?: tasks.indices.firstNotNullOfOrNull { offset ->
+                settled[offset]?.let { stopAfter(it.outcome, walk.stepIndices[offset]) }
+            }
+            ?: WalkStop(reason = "Skipped: cancelled before it started", origin = ContentOrigin.Own)
+        return WalkedPlan(
+            stepOutcomes = tasks.mapIndexed { offset, step ->
+                settled[offset]?.outcome ?: step.neverStarted(stoppedBy)
+            },
+            context = contextOver(walk, settled.filterNotNull()),
+        )
+    }
+
+    /** What a step is handed when the steps before it that have ended are [settled], in plan order. */
+    private fun contextOver(walk: PlanSteps, settled: List<SettledStep>): MutableStepContext =
+        MutableStepContext(walk.priorResults).also { context -> settled.forEach { context.take(it) } }
+
+    /**
+     * Adds what a step that has run produced: its outcome to the running chain (AMPR-408), so
+     * the next step's executor — and so the parameter prompt of whatever tool it nominates —
+     * sees it, and any values it named.
+     */
+    private fun MutableStepContext.take(settled: SettledStep) {
+        addResult(settled.outcome)
+        settled.contextUpdates.forEach { (key, value) -> set(key, value) }
+    }
+
+    /**
+     * Runs one step whose start is already on the record, and publishes its completion.
+     *
+     * The step runs with its plan in its context, which is how the admission
+     * `dispatchPlanStep` records before the step runs names the plan (AMPR-472). What the
+     * step executor returned is kept even when the walk was cancelled while it ran: leaving
+     * `withContext` would otherwise swap that answer — a hosted run's "cancelled before
+     * completing" — for the cancellation, and the record of where the walk stopped would read
+     * differently than it did.
+     */
+    private suspend fun runStep(
+        walk: PlanSteps,
+        offset: Int,
+        startedAt: Instant,
+        context: StepContext,
+    ): SettledStep {
+        val step = walk.tasks[offset]
+        var returned: StepResult? = null
+        val stepResult = try {
+            withContext(PlanWalk(walk.plan.id)) {
+                walk.stepExecutor(step, context).also { returned = it }
+            }
+        } catch (e: Exception) {
+            returned ?: StepResult.failure(
+                description = "Execute step ${step.id}",
+                error = "Exception during step execution: ${e.message}",
+                isCritical = true,
+            )
+        }
+        val outcome = stepResult.toStepOutcome(
+            stepId = step.id,
+            startTimestamp = startedAt,
+            endTimestamp = Clock.System.now(),
+        )
+        publishStepCompleted(walk.plan, step, walk.stepIndices[offset], walk.totalSteps, outcome)
+        return SettledStep(outcome, stepResult.contextUpdates)
+    }
+
+    /**
+     * Why nothing starts after a step that ended as [outcome], or null when the walk goes on:
+     * a critical failure, or a hold. A held step is waiting on a person, so the steps after it
+     * would be handed an output that does not exist yet (AMPR-425). The stop is here rather
+     * than in any one caller so that every walk of a plan obeys it.
+     *
+     * A skip inherits the origin of the step that caused it: a held reason is the tool's own
+     * text and is quoted into the skip's (AMPR-453).
+     */
+    private fun stopAfter(outcome: StepOutcome, index: Int): WalkStop? = when {
+        outcome is StepOutcome.Failure && outcome.isCritical ->
+            WalkStop("Skipped due to critical failure in step ${index + 1}", outcome.origin)
+        outcome is StepOutcome.Held ->
+            WalkStop("Skipped: step ${index + 1} is held (${outcome.reason})", outcome.origin)
+        else -> null
+    }
+
+    private fun Task.neverStarted(stop: WalkStop): StepOutcome.Skipped = StepOutcome.Skipped(
+        id = id,
+        stepDescription = neverStartedDescription(id),
+        timestamp = Clock.System.now(),
+        reason = stop.reason,
+        origin = stop.origin,
+    )
 
     /**
      * The step is about to run. Published before the step executor is called, so a step
@@ -462,8 +633,47 @@ class PlanExecutor(
          * shape as an Arc run's own outcome, which names the Arc rather than any one agent.
          */
         const val PLAN_EXECUTOR_ID: ExecutorId = "plan"
+
+        private fun neverStartedDescription(stepId: TaskId): String = "Execute step $stepId"
+
+        /**
+         * Whether [outcome] is the skip a walk writes for a step it stopped before reaching,
+         * rather than what a step that was dispatched ended as (AMPR-549). A hosted run that
+         * resumes runs exactly these: when steps overlap, a step's place in the plan no longer
+         * says whether it ran before the hold. Told by the description, which for a dispatched
+         * step is the plan's own words, so it reads a record of any age.
+         */
+        internal fun neverStarted(outcome: StepOutcome): Boolean =
+            outcome is StepOutcome.Skipped && outcome.stepDescription == neverStartedDescription(outcome.id)
     }
 }
+
+/** The steps one walk is over, and how each is run. */
+private class PlanSteps(
+    val plan: Plan.ForTask,
+    val priorResults: List<StepOutcome>,
+    val stepIndices: List<Int>,
+    val totalSteps: Int,
+    val stepExecutor: suspend (Task, StepContext) -> StepResult,
+) {
+    val tasks: List<Task> get() = plan.tasks
+
+    /** The offsets of the steps before [offset] that the step there has to wait for. */
+    fun parentsOf(offset: Int): List<Int> {
+        val before = 0 until offset
+        val named = (tasks[offset] as? Task.Step)?.dependsOn ?: return before.toList()
+        return before.filter { tasks[it].id in named }
+    }
+}
+
+/** One step that has run: how it ended, and the values it named for the steps after it. */
+private class SettledStep(val outcome: StepOutcome, val contextUpdates: Map<String, Any>)
+
+/** Why a walk starts nothing more, as the steps it never started say it. */
+private class WalkStop(val reason: String, val origin: ContentOrigin)
+
+/** Every step's outcome in plan order, and the context the ones that ran left behind. */
+private data class WalkedPlan(val stepOutcomes: List<StepOutcome>, val context: MutableStepContext)
 
 /**
  * The plan [PlanExecutor] is walking, in the coroutine context of each step it hands its

@@ -12,6 +12,7 @@ import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.event.PermissionDeniedReason
 import link.socket.ampere.agents.domain.event.PlanEvent
+import link.socket.ampere.agents.domain.task.TaskId
 import link.socket.ampere.agents.events.DecodedRows
 import link.socket.ampere.agents.events.StoredEvent
 import link.socket.ampere.agents.events.api.AgentEventApi
@@ -61,8 +62,9 @@ import link.socket.ampere.trace.RunUsage
  *
  * - `Rule.AccessPolicy` — `PlugPermissionGate`, unchanged (F15). See [rulesFor].
  * - `Rule.Quota` — a run's token, USD, wall-clock and step spend, read from the events
- *   persisted under [runId] and never from a counter. A quota is breached once the spend
- *   *reaches* its limit. See [RunQuotas].
+ *   persisted under [runId] and never from a counter; where steps can overlap, the step
+ *   spend also counts the ones the run has admitted and not finished (AMPR-549). A quota is
+ *   breached once the spend *reaches* its limit. See [RunQuotas].
  * - `Rule.Transition` — a status change, checked by [admitTransition]. A plan step proposes
  *   no status change, so one handed to [admit] cannot be evaluated.
  * - `Rule.Window` — a recurring time-of-day window, read on [clock] in the rule's own zone
@@ -137,13 +139,28 @@ class Breaker(
     suspend fun admitDetailed(
         tool: Tool<*>?,
         rules: List<Pair<Rule, Hardness>>,
+    ): Result<Admitted> = admitDetailed(tool, rules, inFlight = emptySet())
+
+    /**
+     * [admitDetailed] for a run whose steps can overlap (AMPR-549): [inFlight] are the steps
+     * admitted before this one, which a step quota counts beside the ones the record says have
+     * ended.
+     *
+     * The caller reads [inFlight] before this reads the record, and a step in both is counted
+     * once. So a step that ends between the two reads is neither missed nor counted twice, and
+     * a caller may leave a step in the set after it has ended.
+     */
+    internal suspend fun admitDetailed(
+        tool: Tool<*>?,
+        rules: List<Pair<Rule, Hardness>>,
+        inFlight: Set<TaskId>,
     ): Result<Admitted> {
         val record = RunRecordRead()
         var resistance = 0.0
         val breached = mutableListOf<Pair<Rule, Hardness>>()
         for ((rule, hardness) in rules) {
             val evaluated = try {
-                evaluate(tool, rule, record)
+                evaluate(tool, rule, record, inFlight)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -198,14 +215,19 @@ class Breaker(
     }
 
     /** The breach [rule] finds in running [tool], or null when it holds. Throws when it cannot say. */
-    private suspend fun evaluate(tool: Tool<*>?, rule: Rule, record: RunRecordRead): Breach? = when (rule) {
+    private suspend fun evaluate(
+        tool: Tool<*>?,
+        rule: Rule,
+        record: RunRecordRead,
+        inFlight: Set<TaskId>,
+    ): Breach? = when (rule) {
         is Rule.AccessPolicy -> evaluateAccess(
             tool = tool ?: error(
                 "an access policy is checked against a tool's plug manifest, and this step nominates no tool",
             ),
             rule = rule,
         )
-        is Rule.Quota -> evaluateQuota(rule, record)
+        is Rule.Quota -> evaluateQuota(rule, record, inFlight)
         is Rule.Transition -> throw UnsupportedOperationException(
             "a plan step proposes no status change for a Transition to check; " +
                 "a status change is admitted with Breaker.admitTransition",
@@ -231,10 +253,15 @@ class Breaker(
      *   nothing. A rule that names a seat counts that seat's calls alone.
      * - Time: from the first event's `recorded_at` to [clock]. A run with nothing on the
      *   record yet has spent no time.
-     * - Count: every `PlanStepCompleted`, when the label is [RunQuotas.STEPS]. No other
-     *   label has anything on the record to count.
+     * - Count: every `PlanStepCompleted`, when the label is [RunQuotas.STEPS], plus every
+     *   step of [inFlight] that has none yet (AMPR-549). No other label has anything on the
+     *   record to count.
      */
-    private suspend fun evaluateQuota(rule: Rule.Quota, record: RunRecordRead): Breach? = when (rule) {
+    private suspend fun evaluateQuota(
+        rule: Rule.Quota,
+        record: RunRecordRead,
+        inFlight: Set<TaskId>,
+    ): Breach? = when (rule) {
         is Rule.Quota.Tokens -> {
             val usage = record.usage().spentBy(rule.seat)
             val spent = usage.inputTokens + usage.outputTokens
@@ -275,10 +302,13 @@ class Breaker(
             require(rule.of == RunQuotas.STEPS) {
                 "a count quota can only count '${RunQuotas.STEPS}'; nothing on a run's record counts '${rule.of}'"
             }
-            val executed = record.events().count { it.event is PlanEvent.PlanStepCompleted }
-            if (executed >= rule.limit) {
+            val completed = record.events().mapNotNull { (it.event as? PlanEvent.PlanStepCompleted)?.stepId }
+            val executed = completed.size
+            val running = (inFlight - completed.toSet()).size
+            if (executed + running >= rule.limit) {
                 Breach(
                     "step quota reached: run '${requireRunId()}' has executed $executed steps " +
+                        (if (running > 0) "and has $running running " else "") +
                         "against a limit of ${rule.limit}",
                 )
             } else {

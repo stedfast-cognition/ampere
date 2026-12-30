@@ -1,7 +1,10 @@
 package link.socket.ampere.propel
 
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import link.socket.ampere.agents.definition.SparkBasedAgent
 import link.socket.ampere.agents.domain.event.AdmissionRecord
@@ -14,6 +17,7 @@ import link.socket.ampere.agents.domain.outcome.TrippedRule
 import link.socket.ampere.agents.domain.reasoning.PlanWalk
 import link.socket.ampere.agents.domain.reasoning.StepResult
 import link.socket.ampere.agents.domain.task.Task
+import link.socket.ampere.agents.domain.task.TaskId
 import link.socket.ampere.agents.events.utils.generateUUID
 import link.socket.ampere.agents.execution.describeResult
 import link.socket.ampere.agents.execution.tools.Tool
@@ -59,6 +63,10 @@ import link.socket.ampere.field.Rule
  * step's model call as well as before a tool's, because a reasoning step spends against
  * a run like any other.
  *
+ * [admissions] is the run's, when its steps can overlap (AMPR-549): the step waits its turn to
+ * be admitted, and a step quota counts the ones admitted before it. Null admits as soon as it
+ * is asked, which is every driver that runs one step at a time.
+ *
  * Suspend-only, like everything in this package. The Arc path's blocking wrapper is the
  * agent's `runLLMToExecuteTask` lambda, outside this function. Nothing here blocks.
  */
@@ -68,6 +76,7 @@ internal suspend fun dispatchPlanStep(
     parentTask: Task,
     priorResults: List<StepOutcome>,
     runRules: List<Pair<Rule, Hardness>> = emptyList(),
+    admissions: StepAdmissions? = null,
 ): StepResult {
     if (step is Task.Blank) {
         return StepResult.success(
@@ -89,7 +98,7 @@ internal suspend fun dispatchPlanStep(
     }
 
     if (toolId == null) {
-        admit(agent, step, description, tool = null, rules = runRules)?.let { return it }
+        admit(agent, step, description, tool = null, rules = runRules, admissions = admissions)?.let { return it }
         return agent.executeReasoningStep(step, description, parentTask, priorResults)
     }
 
@@ -108,7 +117,7 @@ internal suspend fun dispatchPlanStep(
     // AMPR-440: the Breaker admits the step before anything is spent on it. A trip
     // returns here, before the parameter-strategy call and before the engine, with the
     // reason on the step; an admission that could not be decided fails closed.
-    admit(agent, step, description, tool, Breaker.rulesFor(tool) + runRules)?.let { return it }
+    admit(agent, step, description, tool, Breaker.rulesFor(tool) + runRules, admissions)?.let { return it }
 
     // AMPR-453: what the tool returned is attributed to the tool's declared origin —
     // `External` unless it proved otherwise — success, failure and hold alike, since a
@@ -146,6 +155,40 @@ internal suspend fun dispatchPlanStep(
 }
 
 /**
+ * Admits the steps of one run one at a time, and knows which it has let past (AMPR-549).
+ *
+ * A step quota is read from the record, and the record cannot see a step that has started and
+ * not ended: two steps admitted together would each read the same spend and both pass. So a
+ * run whose steps can overlap holds one of these, each admission is decided and recorded before
+ * the next begins, and each is told the steps that came before it.
+ *
+ * A step stays in the set after it ends. By then its `PlanStepCompleted` is on the record, and
+ * the Breaker counts a step that is in both once, so there is no moment at which a finishing
+ * step is counted by neither.
+ */
+internal class StepAdmissions {
+
+    private val turn = Mutex()
+
+    @Volatile
+    private var admitted: Set<TaskId> = emptySet()
+
+    /** Every step counted so far but [stepId], which is not to be counted against itself. */
+    fun besides(stepId: TaskId): Set<TaskId> = admitted - stepId
+
+    /**
+     * Runs [admit] for [stepId] once every earlier admission is decided. The step is counted
+     * from here on whatever was decided, as a step that tripped is once it is on the record.
+     * Admitting a step again, for a later turn of the same step, counts it no second time.
+     */
+    suspend fun <T> inTurn(stepId: TaskId, admit: suspend (others: Set<TaskId>) -> T): T = turn.withLock {
+        val others = besides(stepId)
+        admitted = admitted + stepId
+        admit(others)
+    }
+}
+
+/**
  * The Breaker's answer for [step], as the failure the step ends with, or null when the
  * step may run (AMPR-440, AMPR-445).
  *
@@ -166,8 +209,22 @@ private suspend fun admit(
     description: String,
     tool: Tool<*>?,
     rules: List<Pair<Rule, Hardness>>,
+    admissions: StepAdmissions?,
 ): StepResult? {
-    val admitted = agent.breaker.admitDetailed(tool, rules).getOrElse { e ->
+    if (admissions == null) return admit(agent, step, description, tool, rules, inFlight = emptySet())
+    return admissions.inTurn(step.id) { others -> admit(agent, step, description, tool, rules, others) }
+}
+
+/** [admit], with the steps already in flight to count beside the record's. */
+private suspend fun admit(
+    agent: SparkBasedAgent<*>,
+    step: Task,
+    description: String,
+    tool: Tool<*>?,
+    rules: List<Pair<Rule, Hardness>>,
+    inFlight: Set<TaskId>,
+): StepResult? {
+    val admitted = agent.breaker.admitDetailed(tool, rules, inFlight).getOrElse { e ->
         return StepResult.failure(
             description = description,
             error = "Plan step ${step.id} was not admitted: ${e.message}",

@@ -128,4 +128,25 @@ class RunPolicyTest {
         assertEquals(PerceiveCadence.EveryCycle, every.cadence.perceive)
         assertEquals(RecallCadence.OncePerRun, every.cadence.recall)
     }
+
+    // ========================================================================
+    // Steps that run together (AMPR-549)
+    // ========================================================================
+
+    @Test
+    fun `a run walks one step at a time unless it says otherwise`() {
+        assertEquals(1, RunPolicy().maxConcurrentSteps)
+        assertFailsWith<IllegalArgumentException> { RunPolicy(maxConcurrentSteps = 0) }
+    }
+
+    @Test
+    fun `steps run together only under StepResults Dependencies`() {
+        assertFailsWith<IllegalArgumentException> { RunPolicy(maxConcurrentSteps = 2) }
+        assertFailsWith<IllegalArgumentException> {
+            RunPolicy(stepResults = StepResults.All, maxConcurrentSteps = 2)
+        }
+        val policy = RunPolicy(stepResults = StepResults.Dependencies, maxConcurrentSteps = 2)
+        assertEquals(2, policy.maxConcurrentSteps)
+        RunPolicy(stepResults = StepResults.Dependencies, maxConcurrentSteps = 1)
+    }
 }

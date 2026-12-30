@@ -11,11 +11,14 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.Clock
 import kotlinx.serialization.json.JsonElement
 import link.socket.ampere.agents.config.AgentActionAutonomy
@@ -565,6 +568,75 @@ class HostedRunResumeTest {
     }
 
     // ========================================================================
+    // Steps that overlapped the hold (AMPR-549)
+    // ========================================================================
+
+    @Test
+    fun `a sibling that finished while another step held is not run again`() = runBlocking<Unit> {
+        // The clerk's second step waits for the clerk, so the scout's third overtakes it.
+        val host = hostSeat { planJson(sendStep(), fileStep(), searchStep()) }
+        val runHost = runHost()
+        val tools = overlapping(sendTool, searchTool)
+        val held = openRun(host, runHost = runHost, policy = CONCURRENT, tools = tools)
+        val heldResult = held.execute()
+        held.close()
+
+        assertEquals(RunStatus.Held, heldResult.status)
+        assertIs<StepOutcome.Held>(heldResult.stepOutcomes[0])
+        assertIs<StepOutcome.Skipped>(heldResult.stepOutcomes[1], "never started, and in its place in the plan")
+        assertIs<StepOutcome.Success>(heldResult.stepOutcomes[2])
+        assertEquals(1, searched.size)
+
+        val resumed =
+            resume(runHost, held.runId, host, HoldResolution.Completed(HELD_RESULT), policy = CONCURRENT, tools = tools)
+        assertEquals(listOf(heldResult.stepOutcomes[1].id), resumed.plan.tasks.map { it.id })
+        val result = resumed.execute()
+        resumed.close()
+
+        assertEquals(RunStatus.Succeeded, result.status)
+        assertEquals(1, searched.size, "the sibling was not run again")
+        assertEquals(1, sent.size)
+        assertEquals(1, filed.size)
+        assertEquals(heldResult.stepOutcomes.map { it.id }, result.stepOutcomes.map { it.id }, "in plan order")
+        assertTrue(result.stepOutcomes.all { it is StepOutcome.Success })
+        val filing = events(held.runId).filterIsInstance<PlanEvent.PlanStepStarted>().last()
+        assertEquals(1, filing.stepIndex)
+        assertEquals(3, filing.totalSteps)
+    }
+
+    @Test
+    fun `a second step held beside the first is resolved in its own turn and never run again`() = runBlocking<Unit> {
+        val host = hostSeat { planJson(sendStep(), searchStep(), fileStep()) }
+        val runHost = runHost()
+        val alsoHolds = holdingTool(SEARCH_TOOL, "waiting for the archive's owner", null, confirmed)
+        val tools = overlapping(sendTool, alsoHolds)
+        val held = openRun(host, runHost = runHost, policy = CONCURRENT, tools = tools)
+        assertEquals(RunStatus.Held, held.execute().status)
+        held.close()
+
+        val once =
+            resume(runHost, held.runId, host, HoldResolution.Completed(HELD_RESULT), policy = CONCURRENT, tools = tools)
+        val second = once.execute()
+        once.close()
+
+        assertEquals(RunStatus.Held, second.status)
+        assertTrue(second.resumable)
+        assertTrue(filed.isEmpty(), "a held run walks nothing")
+        val record = assertNotNull(heldStore.get(held.runId).getOrThrow())
+        assertEquals(second.stepOutcomes[1].id, record.heldStepId)
+        assertEquals(3, record.plan.tasks.size)
+
+        val twice =
+            resume(runHost, held.runId, host, HoldResolution.Completed("opened"), policy = CONCURRENT, tools = tools)
+        val result = twice.execute()
+        twice.close()
+
+        assertEquals(RunStatus.Succeeded, result.status)
+        assertEquals(listOf(1, 1, 1), listOf(sent.size, confirmed.size, filed.size))
+        assertEquals(3, result.stepOutcomes.size)
+    }
+
+    // ========================================================================
     // resume with Declined
     // ========================================================================
 
@@ -768,6 +840,27 @@ class HostedRunResumeTest {
 
     private fun tools(): Set<Tool<*>> = setOf(searchTool, fileTool, archiveTool, sendTool, confirmTool)
 
+    /**
+     * [tools] in place of the ones they share an id with, each declaring itself safe and
+     * answering only once all of them have been called: how a hold comes to have a sibling. No
+     * tool that holds should declare that, and this is what a run does with one that has.
+     */
+    private fun overlapping(vararg tools: FunctionTool<ExecutionContext.NoChanges>): Set<Tool<*>> {
+        val called = AtomicInteger()
+        val allCalled = CompletableDeferred<Unit>()
+        val ids = tools.map { it.id }
+        return tools().filterNot { it.id in ids }.toSet() + tools.map { tool ->
+            tool.copy(
+                concurrentSafe = true,
+                executionFunction = { request ->
+                    if (called.incrementAndGet() == tools.size) allCalled.complete(Unit)
+                    withTimeout(10.seconds) { allCalled.await() }
+                    tool.executionFunction(request)
+                },
+            )
+        }
+    }
+
     private fun hostSeat(id: String = HOST_ID, answering: () -> String): Seat =
         seat(id, HOST_ROLE, hostAnswers(answering))
 
@@ -819,11 +912,12 @@ class HostedRunResumeTest {
         policy: RunPolicy = RunPolicy(planGate = gate),
         runId: String? = null,
         workspace: ExecutionWorkspace? = null,
+        tools: Set<Tool<*>> = tools(),
     ): HostedRun = runHost.open(
         roster = roster(),
         seats = seats(host),
         goal = goal(GOAL_TEXT, id = GOAL_ID),
-        tools = tools(),
+        tools = tools,
         policy = policy,
         runId = runId,
         workspace = workspace,
@@ -930,6 +1024,7 @@ class HostedRunResumeTest {
         const val SHARED_RUN_ID = "run-ampr-431-shared"
         const val REASON = "waiting for the account owner to approve sending"
         const val REFERENCE = "approval-request-17"
+        val CONCURRENT = RunPolicy(stepResults = StepResults.Dependencies, maxConcurrentSteps = 3)
         val CHECKOUT = ExecutionWorkspace(baseDirectory = "/abs/checkout")
 
         val HOST_ROLE = RoleId("planner")
