@@ -364,6 +364,10 @@ internal class RosterRunHost(
      * refusal names the rule's kind and its origin, so the consumer can tell which of its
      * rules to take out. A kind is judged by `Breaker.canEvaluate`, never by this list.
      *
+     * A seat quota for a role the roster does not hold is refused as a seat naming one is
+     * (AMPR-544): it would cap nothing, silently. One for a role the roster holds and no seat
+     * fills is allowed, because that role runs no step.
+     *
      * The last is a blank caller-supplied run id (AMPR-385 row H27). The id is the only
      * thing that joins the run's events, its task lifecycle and its outcome, and a blank
      * one joins them to nothing a reader can query by. Whether the id is already *open*
@@ -384,6 +388,10 @@ internal class RosterRunHost(
         val unknown = seats.keys - roles
         require(unknown.isEmpty()) {
             "these seats name roles the roster does not hold: ${unknown.joinToString { it.value }}"
+        }
+        val unknownQuotas = policy.quotas.seats.map { it.role }.filter { it !in roles }
+        require(unknownQuotas.isEmpty()) {
+            "these seat quotas name roles the roster does not hold: ${unknownQuotas.joinToString { it.value }}"
         }
         val sharedIds = seats.values
             .groupingBy { it.id }

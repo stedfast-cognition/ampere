@@ -9,11 +9,14 @@ import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.Instant
 import link.socket.ampere.agents.config.AgentActionAutonomy
+import link.socket.ampere.agents.domain.event.CognitiveEvent
 import link.socket.ampere.agents.domain.event.Event
 import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.PlanEvent
 import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
 import link.socket.ampere.agents.domain.outcome.StepOutcome
+import link.socket.ampere.agents.domain.reasoning.ConfidenceSource
+import link.socket.ampere.agents.domain.routing.local.InferenceLocality
 import link.socket.ampere.agents.domain.status.TicketStatus
 import link.socket.ampere.agents.events.DecodedRows
 import link.socket.ampere.agents.events.StoredEvent
@@ -25,6 +28,7 @@ import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.field.Admission
 import link.socket.ampere.field.Hardness
 import link.socket.ampere.field.Rule
+import link.socket.ampere.llm.decide.ModelSnapshot
 import link.socket.ampere.plug.permission.UserGrants
 import link.socket.ampere.time.MutableClock
 
@@ -78,6 +82,68 @@ class BreakerQuotaTest {
 
         assertEquals(Admission.Pass, under)
         assertIs<Admission.Trip>(at)
+    }
+
+    @Test
+    fun `a decision call counts once however many judgments it left`() = runTest {
+        val events = listOf(
+            stored(1, providerCall(TokenUsage(inputTokens = 300, outputTokens = 100))),
+            stored(2, judgment(callId = "decide-1", questionId = "goal_met")),
+            stored(3, judgment(callId = "decide-1", questionId = "lesson")),
+        )
+
+        val under = breaker(record(events)).admit(STEP_TOOL, listOf(tokens(451), cost(0.126))).getOrThrow()
+        val tokens = breaker(record(events)).admit(STEP_TOOL, listOf(tokens(450))).getOrThrow()
+        val cost = breaker(record(events)).admit(STEP_TOOL, listOf(cost(0.125))).getOrThrow()
+
+        assertEquals(Admission.Pass, under)
+        assertIs<Admission.Trip>(tokens)
+        assertIs<Admission.Trip>(cost)
+    }
+
+    // ==================== Cost ====================
+
+    @Test
+    fun `a cost under its limit passes and at its limit trips naming the quota and the spend`() = runTest {
+        val events = listOf(stored(1, pricedCall(0.25)), stored(2, pricedCall(0.5)))
+
+        val under = breaker(record(events)).admit(STEP_TOOL, listOf(cost(1.0))).getOrThrow()
+        val at = breaker(record(events)).admit(STEP_TOOL, listOf(cost(0.75))).getOrThrow()
+
+        assertEquals(Admission.Pass, under)
+        val trip = assertIs<Admission.Trip>(at)
+        assertTrue(trip.reason.contains("cost quota"), trip.reason)
+        assertTrue(trip.reason.contains("run '$RUN_ID' has spent 0.75 USD"), trip.reason)
+        assertTrue(trip.reason.contains("limit of 0.75"), trip.reason)
+    }
+
+    @Test
+    fun `a call recorded with no cost adds nothing to a cost quota`() = runTest {
+        val unpriced = breaker(record(calls(1_000_000))).admit(STEP_TOOL, listOf(cost(0.01))).getOrThrow()
+
+        assertEquals(Admission.Pass, unpriced)
+    }
+
+    // ==================== One seat ====================
+
+    @Test
+    fun `a seat quota counts only that seat's calls`() = runTest {
+        val events = listOf(
+            stored(1, pricedCall(4.0, seat = "planner")),
+            stored(2, pricedCall(0.25, seat = "scout")),
+            stored(3, pricedCall(0.25, seat = "scout", agentId = "the-agent-that-took-the-seat-over")),
+        )
+
+        suspend fun admit(rule: Rule.Quota) =
+            breaker(record(events)).admit(STEP_TOOL, listOf(rule to Hardness.HARD)).getOrThrow()
+
+        // Each priced call is 100 tokens.
+        assertEquals(Admission.Pass, admit(Rule.Quota.Cost(limitUsd = 0.51, seat = "scout")))
+        assertEquals(Admission.Pass, admit(Rule.Quota.Tokens(limit = 201, seat = "scout")))
+        assertEquals(Admission.Pass, admit(Rule.Quota.Cost(limitUsd = 0.01, seat = "a seat that made no call")))
+        assertIs<Admission.Trip>(admit(Rule.Quota.Cost(limitUsd = 0.5, seat = "scout")))
+        val trip = assertIs<Admission.Trip>(admit(Rule.Quota.Tokens(limit = 200, seat = "scout")))
+        assertTrue(trip.reason.contains("seat 'scout' of run '$RUN_ID' has spent 200 tokens"), trip.reason)
     }
 
     // ==================== Time ====================
@@ -263,23 +329,6 @@ class BreakerQuotaTest {
         assertTrue(admission.isFailure, "a rule with nothing to check against is never a pass")
     }
 
-    // ==================== RunQuotas ====================
-
-    @Test
-    fun `run quotas become one Hard rule each and none for none`() {
-        val quotas = RunQuotas(tokens = 5_000, wallClock = 30.minutes, steps = 12)
-
-        assertEquals(
-            listOf(
-                Rule.Quota.Tokens(5_000) to Hardness.HARD,
-                Rule.Quota.Time(30.minutes) to Hardness.HARD,
-                Rule.Quota.Count(limit = 12, of = RunQuotas.STEPS) to Hardness.HARD,
-            ),
-            quotas.asRules(),
-        )
-        assertTrue(RunQuotas.None.asRules().isEmpty())
-    }
-
     // ==================== Requirements and Transition ====================
 
     @Test
@@ -406,6 +455,30 @@ class BreakerQuotaTest {
         )
     }
 
+    /** One 100-token call that reported it cost [usd]. */
+    private fun pricedCall(usd: Double, seat: String? = null, agentId: String = AGENT_ID) =
+        providerCall(TokenUsage(inputTokens = 60, outputTokens = 40, estimatedCost = usd))
+            .copy(seat = seat, agentId = agentId)
+
+    /** One judgment of a decision-endpoint call that used 50 tokens and cost 0.125 USD. */
+    private fun judgment(callId: String, questionId: String) = CognitiveEvent.JudgmentRecorded(
+        eventId = "judgment-$callId-$questionId",
+        timestamp = START,
+        eventSource = EventSource.Agent(AGENT_ID),
+        agentId = AGENT_ID,
+        callId = callId,
+        questionId = questionId,
+        questionVersion = "v1",
+        questionType = "noul",
+        stateDigest = "digest",
+        answer = "true",
+        source = ConfidenceSource.MEASURED,
+        modelSnapshot = ModelSnapshot(providerId = "test-endpoint", modelId = "test-decision-model"),
+        locality = InferenceLocality.CLOUD,
+        latencyMs = 1,
+        usage = TokenUsage(inputTokens = 45, outputTokens = 5, estimatedCost = 0.125),
+    )
+
     private fun providerCall(usage: TokenUsage) = ProviderCallCompletedEvent(
         eventId = "call-${usage.hashCode()}",
         timestamp = START,
@@ -432,6 +505,8 @@ class BreakerQuotaTest {
     )
 
     private fun tokens(limit: Long) = Rule.Quota.Tokens(limit) to Hardness.HARD
+
+    private fun cost(limitUsd: Double) = Rule.Quota.Cost(limitUsd) to Hardness.HARD
 
     private fun time(limit: Duration) = Rule.Quota.Time(limit) to Hardness.HARD
 

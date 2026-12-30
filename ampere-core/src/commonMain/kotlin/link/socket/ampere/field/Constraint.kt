@@ -73,12 +73,16 @@ sealed interface Rule {
     ) : Rule
 
     /**
-     * A ceiling on a consumed resource. Three resources, each its own case, because a
-     * duration, a count and a token total are not interchangeable numbers.
+     * A ceiling on a consumed resource. Four resources, each its own case, because a
+     * duration, a count, a token total and a sum of money are not interchangeable numbers.
      *
      * A quota is breached once the spend *reaches* its limit, and the spend is read from
      * the persisted record, never from a counter (AMPR-445). A hosted run's `RunQuotas`
      * are the first source of these rules.
+     *
+     * [Tokens] and [Cost] may name a `seat`, as a label because this package cannot name
+     * `RoleId`. The label says whose spend is counted, not whose steps are checked: which
+     * steps a rule is put on is up to whoever hands it to the Breaker.
      */
     sealed interface Quota : Rule {
 
@@ -100,9 +104,20 @@ sealed interface Rule {
         /**
          * A token budget. The first quota with a data source: `ProviderCallCompleted.usage`
          * is on the persisted path, keyed by agent, workflow and phase (F14 amendment).
-         * The spend is `inputTokens + outputTokens` summed over the run's calls.
+         * The spend is `inputTokens + outputTokens` summed over the run's calls, decision
+         * calls included (AMPR-544).
+         *
+         * @property seat The seat whose calls are counted, or null for every call of the run.
          */
-        data class Tokens(val limit: Long) : Quota
+        data class Tokens(val limit: Long, val seat: String? = null) : Quota
+
+        /**
+         * A budget in US dollars (AMPR-544). The spend is the estimated cost on the record of
+         * each of the run's calls; a call recorded with no cost adds nothing.
+         *
+         * @property seat The seat whose calls are counted, or null for every call of the run.
+         */
+        data class Cost(val limitUsd: Double, val seat: String? = null) : Quota
     }
 
     /**

@@ -50,7 +50,9 @@ import link.socket.ampere.domain.arc.GoalTree
 import link.socket.ampere.field.Admission
 import link.socket.ampere.field.Field
 import link.socket.ampere.field.FieldDelta
+import link.socket.ampere.field.Hardness
 import link.socket.ampere.field.Ref
+import link.socket.ampere.field.Rule
 import link.socket.ampere.field.Subject
 import link.socket.ampere.goal.GoalBranch
 import link.socket.ampere.llm.DispatchingUpstreamLlmClient
@@ -1493,7 +1495,7 @@ internal class RosterHostedRun(
     }
 
     /**
-     * The run's quotas as the Breaker's rules, each a Hard `Rule.Quota` (AMPR-445). The
+     * The run-wide quotas as the Breaker's rules, each a Hard `Rule.Quota` (AMPR-445). The
      * seat's Breaker reads the run's spend from the events filed under [runId] — every
      * seat's door writes to the one store — so a quota counts what all the seats spent, not
      * only the seat that is about to spend more.
@@ -1501,18 +1503,32 @@ internal class RosterHostedRun(
     private val quotaRules = policy.quotas.asRules()
 
     /**
-     * The rules this run puts on every step, whichever seat runs it: [quotaRules], then the
-     * consumer's own [RunPolicy.rules] in the order given (AMPR-512). The fold is the
-     * Breaker's; this only lengthens the list it is handed. `open` has already refused any
-     * rule the Breaker could not evaluate.
+     * The rules this run puts on a step of each seat that has a quota of its own (AMPR-544),
+     * by the roster role its calls are stamped with. Asked at admission only and never by
+     * [quotaReached], so a trip on one is that step's ordinary failure and the other seats go
+     * on.
      */
-    private val runRules = quotaRules + policy.rules.map { it.rule to it.hardness }
+    private val seatQuotaRules = policy.quotas.seats.associate { it.role to it.asRules() }
+
+    /** The consumer's own [RunPolicy.rules], in the order given (AMPR-512). */
+    private val consumerRules = policy.rules.map { it.rule to it.hardness }
 
     /**
-     * The quotas — and only the quotas — asked at the run's level when a step fails, so
+     * The rules this run puts on a step that [seat] runs: [quotaRules], then the seat's own
+     * quotas, then [consumerRules]. The fold is the Breaker's; this only lengthens the list it
+     * is handed. The run-wide quotas come first, so a step that breaches both kinds names the
+     * one that stops the walk. `open` has already refused any rule the Breaker could not
+     * evaluate.
+     */
+    private fun rulesFor(seat: HostedSeat): List<Pair<Rule, Hardness>> =
+        quotaRules + seatQuotaRules[seat.config.id].orEmpty() + consumerRules
+
+    /**
+     * The run-wide quotas — and only those — asked at the run's level when a step fails, so
      * [dispatch] can tell a reached quota from one step's fault (AMPR-445). A consumer rule
-     * is never asked here, so a trip on one stays an ordinary failure (AMPR-512). Null when
-     * the run set no quota, which is the default and reads nothing.
+     * or a seat's own quota is never asked here, so a trip on one stays an ordinary failure
+     * (AMPR-512, AMPR-544). Null when the run set no run-wide quota, which is the default
+     * and reads nothing.
      */
     private val quotaCheck: Breaker? = if (quotaRules.isEmpty()) {
         null
@@ -1585,7 +1601,7 @@ internal class RosterHostedRun(
                         step = step,
                         parentTask = goal,
                         priorResults = handed,
-                        runRules = runRules,
+                        runRules = rulesFor(seat),
                     )
                 }
             }
@@ -1648,8 +1664,8 @@ internal class RosterHostedRun(
         }
 
     /**
-     * Whether a run quota is reached now, read from the record as the seat's Breaker reads
-     * it. A record that cannot be read answers no: the next step's own admission fails
+     * Whether a run-wide quota is reached now, read from the record as the seat's Breaker
+     * reads it. A record that cannot be read answers no: the next step's own admission fails
      * closed on the same read, so nothing is let through on it.
      */
     private suspend fun quotaReached(): Boolean =
