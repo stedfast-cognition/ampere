@@ -169,8 +169,9 @@ class AgentLLMService(
      * The hosted run's seat this service calls for. Its id is stamped on each call's
      * [ProviderCallCompletedEvent.seat] (AMPR-543), and every call routes as the seat: its
      * declared model and effort are on the context the relay resolves, under its id as the
-     * [RoutingContext.agentRole] (AMPR-545). Null for an agent that fills no seat, whose
-     * calls route on the context they were made with.
+     * [RoutingContext.agentRole] (AMPR-545). Both, and the seat's rung floor, are those of
+     * the call's cognitive phase where the role declares them (AMPR-547). Null for an agent
+     * that fills no seat, whose calls route on the context they were made with.
      */
     private val seat: RoleConfig? = null,
 ) {
@@ -344,7 +345,12 @@ class AgentLLMService(
         // Floors compose as the stricter of the two (AMPR-229): a call site asking
         // for FOUR through an agent declaring THREE stays at FOUR. Replacing the
         // call-site floor with the agent's would be a silent downgrade.
-        val effectiveRoutingContext = agentConfiguration.agentDefinition.minimumRung?.let { rung ->
+        // The standing floor is the seat's for this phase when its role declares one, and that
+        // one alone may be lower than the agent's (AMPR-547): it replaces the agent's here and
+        // never the call site's.
+        val standingFloor = seat?.phases?.get(seatedRoutingContext?.phase)?.minimumRung
+            ?: listOfNotNull(agentConfiguration.agentDefinition.minimumRung, seat?.minimumRung).maxOrNull()
+        val effectiveRoutingContext = standingFloor?.let { rung ->
             seatedRoutingContext?.let { ctx ->
                 val existing = ctx.requirements ?: CapabilityRequirement()
                 val mergedRequirements = existing.copy(

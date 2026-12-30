@@ -1,6 +1,8 @@
 package link.socket.ampere.roster
 
 import kotlinx.serialization.Serializable
+import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
+import link.socket.ampere.agents.domain.routing.capability.CapabilityRung
 import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.agents.execution.tools.ToolId
 import link.socket.ampere.probe.ProbeId
@@ -32,6 +34,19 @@ import link.socket.ampere.probe.ProbeId
  *   [RoutingContext][link.socket.ampere.agents.domain.routing.RoutingContext], and the
  *   effort is also the call's preferred reasoning. The model id is never resolved here, so
  *   it takes effect only through a routing rule that names its tag: see [withSeat].
+ * @property minimumRung The lowest capability rung that may serve this seat's calls
+ *   (AMPR-547). Null — the default — declares no floor. A declared one routes the seat's
+ *   calls to the cheapest capable model of its relay's capability rules, unless an earlier
+ *   rule names another; a route below the floor is refused, whichever rule picked it. A
+ *   hosted seat that declares one needs a
+ *   [cognitiveRelay][link.socket.ampere.propel.HostedAgent.cognitiveRelay], and
+ *   `RunHost.open` refuses it without. [CapabilityRung.ONE] or above.
+ * @property phases Where a cognitive phase differs from the rest of the seat (AMPR-547): a
+ *   smaller model for PERCEIVE, a higher effort for PLAN. Each [PhaseExecution] is taken over
+ *   [execution] and [minimumRung] on that phase's calls only. Only a floor declared here
+ *   lowers [minimumRung]: a model named for a phase and routed below the floor in force is
+ *   refused, so declare the phase's floor with it. A phase not listed, and a call made in no
+ *   phase, run as the role says; an entry for a phase the seat never calls is unused.
  */
 @Serializable
 data class RoleConfig(
@@ -41,7 +56,13 @@ data class RoleConfig(
     val tools: Set<ToolId> = emptySet(),
     val reviews: Set<RoleId> = emptySet(),
     val execution: ExecutionAssignment? = null,
+    val minimumRung: CapabilityRung? = null,
+    val phases: Map<CognitivePhase, PhaseExecution> = emptyMap(),
 ) {
+
+    init {
+        requireSeatFloor(minimumRung) { "Role '${id.value}'" }
+    }
 
     /**
      * This seat's [tools], each namespaced to it.
@@ -60,7 +81,8 @@ data class RoleConfig(
          * `Any?` and whose companion it does not export at all, so Swift can neither
          * construct one nor name the type. A roster the consumer cannot author on the
          * platform it renders on is not authorable, so every parameter here is a type
-         * Swift can build. Kotlin callers should use the constructor.
+         * Swift can build: [minimumRung] is a [CapabilityRung]'s ordinal, because that is
+         * an inline value class too. Kotlin callers should use the constructor.
          */
         fun of(
             id: String,
@@ -69,6 +91,8 @@ data class RoleConfig(
             tools: Set<ToolId> = emptySet(),
             reviews: Set<String> = emptySet(),
             execution: ExecutionAssignment? = null,
+            minimumRung: Int? = null,
+            phases: Map<CognitivePhase, PhaseExecution> = emptyMap(),
         ): RoleConfig = RoleConfig(
             id = RoleId(id),
             title = title,
@@ -76,6 +100,8 @@ data class RoleConfig(
             tools = tools,
             reviews = reviews.mapTo(mutableSetOf()) { RoleId(it) },
             execution = execution,
+            minimumRung = minimumRung?.let { CapabilityRung(it) },
+            phases = phases,
         )
     }
 }

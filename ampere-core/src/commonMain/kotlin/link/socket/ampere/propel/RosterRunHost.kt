@@ -9,6 +9,7 @@ import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.definition.SparkBasedAgent
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.Spark
+import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.cognition.sparks.PhaseSparkManager
 import link.socket.ampere.agents.domain.memory.AgentMemoryService
 import link.socket.ampere.agents.domain.reasoning.PlanSeat
@@ -33,6 +34,7 @@ import link.socket.ampere.roster.RoleId
 import link.socket.ampere.roster.Roster
 import link.socket.ampere.roster.RosterPrompts
 import link.socket.ampere.roster.SeatTool
+import link.socket.ampere.roster.executionFor
 
 /**
  * The shipped [RunHost] (AMPR-385 rows H1, H6, H9).
@@ -372,6 +374,10 @@ internal class RosterRunHost(
      * could convict the run, so it would end `Succeeded` unchecked under a policy that says it
      * was checked.
      *
+     * A rung floor on a filled seat with no [HostedAgent.cognitiveRelay] is refused, the role's
+     * or a phase's (AMPR-547). The relay is what holds a floor, so without one every call would
+     * go to the seat's configured model whatever its rung, and nothing would say so.
+     *
      * The last is a blank caller-supplied run id (AMPR-385 row H27). The id is the only
      * thing that joins the run's events, its task lifecycle and its outcome, and a blank
      * one joins them to nothing a reader can query by. Whether the id is already *open*
@@ -405,6 +411,14 @@ internal class RosterRunHost(
         require(sharedIds.isEmpty()) {
             "two seats cannot share an agent id, which is their event door's identity; " +
                 "shared: ${sharedIds.joinToString()}"
+        }
+        roster.all().forEach { role ->
+            val declaresFloor = role.minimumRung != null || role.phases.values.any { it.minimumRung != null }
+            require(!declaresFloor || seats[role.id]?.cognitiveRelay != null || role.id !in seats) {
+                "the role '${role.id.value}' declares a minimumRung and its seat carries no " +
+                    "cognitiveRelay; only a relay holds a floor, so give the seat one or " +
+                    "declare no floor"
+            }
         }
         if (policy.goalCheck == GoalCheck.Record) {
             require(seats.getValue(roster.host).upstreamDecisionClient != null) {
@@ -551,6 +565,8 @@ internal class RosterRunHost(
             _userGrantProvider = descriptor.userGrants,
             _observabilityScope = agentScope,
             _cognitiveRelay = descriptor.cognitiveRelay,
+            // AMPR-547: the role's floor. A phase's own is read off the seat, call by call.
+            _minimumRung = config.minimumRung,
             _executor = executor,
             _runId = runId,
             // AMPR-496: the run's checkout, stamped on every step request this seat builds —
@@ -619,7 +635,8 @@ internal class HostedSeat(
         // Read live off the agent, so a tool the spark stack withdrew is not offered
         // to the planner either (AMPR-400) — one set, offered and dispatched against.
         toolIds = agent.effectiveTools.mapTo(mutableSetOf<ToolId>()) { it.id },
-        execution = config.execution,
+        // A step runs in EXECUTE, so that phase's assignment is what it is meant to run at.
+        execution = config.executionFor(CognitivePhase.EXECUTE),
     )
 
     /** Whether this seat can run a tool with [toolId]. */
