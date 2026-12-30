@@ -74,4 +74,25 @@ class ArcRunTraceTest {
         assertEquals(ReplayWindow.ArcRun("run-123"), trace.window)
         assertFalse("window" in DEFAULT_JSON.encodeToString(trace))
     }
+
+    @Test
+    fun `a trace with no usage and a call with no cache count or seat encode as they did before`() {
+        val startedAt = Instant.fromEpochMilliseconds(1_000)
+        val call = ModelInvocationTrace(
+            eventId = "model-1",
+            agentId = "agent-1",
+            phaseName = "PLAN",
+            providerId = "openai",
+            modelId = "gpt-4.1",
+            startedAt = startedAt,
+        )
+
+        val encodedCall = DEFAULT_JSON.encodeToString(call)
+        val encodedTrace = DEFAULT_JSON.encodeToString(ArcRunTrace("run-123", "startup-saas", startedAt))
+
+        for (key in listOf("cacheReadInputTokens", "cacheWriteInputTokens", "seat")) {
+            assertFalse("\"$key\"" in encodedCall, "$key was written for a call that has none: $encodedCall")
+        }
+        assertFalse("\"usage\"" in encodedTrace, encodedTrace)
+    }
 }

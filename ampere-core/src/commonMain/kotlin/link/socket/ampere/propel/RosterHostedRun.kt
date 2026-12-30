@@ -63,6 +63,7 @@ import link.socket.ampere.probe.Verdict
 import link.socket.ampere.roster.RoleId
 import link.socket.ampere.roster.Roster
 import link.socket.ampere.roster.SeatTool
+import link.socket.ampere.trace.RunUsage
 import link.socket.ampere.util.logWith
 
 /**
@@ -1005,10 +1006,38 @@ internal class RosterHostedRun(
             readExternalContent = shownExternal,
             resumable = status == RunStatus.Held && record(),
             refusal = refusal,
+            usage = usageOrNull(),
         )
         settled = result
         cancellation?.let { throw it }
         return result
+    }
+
+    // Any seat's door reads the whole run: every seat's door writes to the one store.
+    override suspend fun usage(): Result<RunUsage> = host.door.getRunEvents(runId).mapCatching { rows ->
+        check(rows.undecodable.isEmpty()) {
+            "the record of run '$runId' has ${rows.undecodableCount} row(s) this build cannot decode, " +
+                "so its usage is unknown"
+        }
+        RunUsage.of(rows)
+    }
+
+    /**
+     * [usage] for [RunResult], or null when the record cannot be read: what a run cost is a
+     * report on it, and never a reason to fail it. Under [NonCancellable], because a cancelled
+     * run settles to a result too, and its calls were paid for.
+     */
+    private suspend fun usageOrNull(): RunUsage? {
+        val read = try {
+            withContext(NonCancellable) { usage() }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        return read.onFailure { throwable ->
+            logWith("RosterHostedRun").w(throwable) {
+                "Run $runId ended and its record could not be read; its result carries no usage"
+            }
+        }.getOrNull()
     }
 
     /**

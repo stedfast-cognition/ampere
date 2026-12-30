@@ -235,6 +235,14 @@ open class SparkBasedAgent<S : AgentState>(
      */
     @Transient
     private val _outcomeRepository: OutcomeMemoryRepository? = null,
+    /**
+     * The seat of a hosted run this agent fills: the roster's `RoleId.value` (AMPR-543).
+     * Threaded into [AgentReasoning], which names it on every model call and judgment the
+     * agent records, so a run's cost can be read per seat. Null, the default, for an agent
+     * that fills no seat; its events are then stored as they were before the field existed.
+     */
+    @Transient
+    private val _seat: String? = null,
 ) : ObservableAgent<S>(_eventApi, _observabilityScope) {
 
     @Transient
@@ -333,6 +341,7 @@ open class SparkBasedAgent<S : AgentState>(
             eventApi = _eventApi,
             runId = _runId,
             activeSystemPromptProvider = { currentSystemPromptParts },
+            seat = _seat,
         ) {
             agentRole = "Spark-Based Agent (${affinity.name})"
             // AMPR-400: the narrowed set, read live on every call — not

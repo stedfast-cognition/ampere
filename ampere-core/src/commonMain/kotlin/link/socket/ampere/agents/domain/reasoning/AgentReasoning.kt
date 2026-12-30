@@ -87,6 +87,7 @@ class AgentReasoning private constructor(
     private val activePromptProvider: (() -> String?)? = null,
     private val runId: RunId? = null,
     private val activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
+    private val seat: String? = null,
 ) {
     private val llmService: AgentLLMService? = config?.let {
         AgentLLMService(
@@ -95,6 +96,7 @@ class AgentReasoning private constructor(
             activePromptProvider = activePromptProvider,
             upstreamLlmClient = it.upstreamLlmClient,
             activeSystemPromptProvider = activeSystemPromptProvider,
+            seat = seat,
         )
     }
 
@@ -530,6 +532,7 @@ class AgentReasoning private constructor(
                         usage = response.usage,
                         causedBy = causedBy,
                         cognitivePhase = phase,
+                        seat = seat,
                     ),
                     causedBy = causedBy,
                     runId = runId,
@@ -573,6 +576,9 @@ class AgentReasoning private constructor(
          * [activePromptProvider] and [activeSystemPromptProvider] are the two forms
          * [AgentLLMService] takes the live system prompt in; pass at most one. Only the
          * second carries the boundary a caching transport needs (AMPR-525).
+         *
+         * [seat] is the hosted run's seat this unit reasons for, named on every model call
+         * and judgment it records (AMPR-543); null for an agent that fills no seat.
          */
         fun create(
             config: AgentConfiguration,
@@ -581,6 +587,7 @@ class AgentReasoning private constructor(
             activePromptProvider: (() -> String?)? = null,
             runId: RunId? = null,
             activeSystemPromptProvider: (() -> SystemPrompt?)? = null,
+            seat: String? = null,
             configure: ReasoningSettingsBuilder.() -> Unit,
         ): AgentReasoning {
             val builder = ReasoningSettingsBuilder(actorId)
@@ -592,6 +599,7 @@ class AgentReasoning private constructor(
                 activePromptProvider = activePromptProvider,
                 runId = runId,
                 activeSystemPromptProvider = activeSystemPromptProvider,
+                seat = seat,
             )
         }
 

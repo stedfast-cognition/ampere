@@ -9,6 +9,7 @@ import link.socket.ampere.agents.domain.reasoning.Plan
 import link.socket.ampere.api.AmpereStableApi
 import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.roster.RoleId
+import link.socket.ampere.trace.RunUsage
 
 /**
  * One run over one roster, already charged (AMPR-385 row H1).
@@ -151,6 +152,19 @@ interface HostedRun : CoroutineContext.Element {
      */
     suspend fun close()
 
+    /**
+     * What the run has cost so far, folded from the events filed under [runId] (AMPR-543):
+     * model calls, tokens, USD and time, in total and per seat, phase and model.
+     *
+     * Read from the record on every call, so it moves as the run does. [RunResult.usage] is
+     * the same fold as it stood when [execute] returned; asked again after [close] it also
+     * holds what LEARN spent.
+     *
+     * A failure when the record cannot be read, or holds a row this build cannot decode: the
+     * spend is then unknown, and a total that leaves some of it out would read as the whole.
+     */
+    suspend fun usage(): Result<RunUsage>
+
     /** The context key [HostedRun]s are read back under. */
     companion object Key : CoroutineContext.Key<HostedRun>
 }
@@ -209,6 +223,12 @@ data class RunResult(
      * ([StepOutcome.Failure.refusal]).
      */
     val refusal: UpstreamRefusal? = null,
+    /**
+     * What the run had cost when [HostedRun.execute] returned (AMPR-543), or null when its
+     * record could not be read. It is taken before LEARN, so a run under
+     * [LearnPolicy.ModelBacked] spends more after it; [HostedRun.usage] reads the record again.
+     */
+    val usage: RunUsage? = null,
 )
 
 /**

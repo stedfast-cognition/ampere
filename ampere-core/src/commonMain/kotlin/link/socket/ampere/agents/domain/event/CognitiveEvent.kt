@@ -1,6 +1,8 @@
 package link.socket.ampere.agents.domain.event
 
 import kotlinx.datetime.Instant
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import link.socket.ampere.agents.definition.AgentId
@@ -126,6 +128,7 @@ sealed interface CognitiveEvent : Event {
      * Volume warning: this fires on every judgment. [Urgency.LOW] for the same reason as
      * [EscalationConsidered].
      */
+    @OptIn(ExperimentalSerializationApi::class)
     @Serializable
     @SerialName("CognitiveEvent.JudgmentRecorded")
     data class JudgmentRecorded(
@@ -162,6 +165,15 @@ sealed interface CognitiveEvent : Event {
         /** The Action or write this judgment bears on, if any. */
         val causedBy: String? = null,
         val cognitivePhase: CognitivePhase? = null,
+        /**
+         * The seat of a hosted run that asked: the roster's `RoleId.value` (AMPR-543).
+         * [agentId] names the agent filling it. Null for an agent that fills no seat.
+         *
+         * Never encoded while null, so a judgment with no seat is stored byte-identical to one
+         * written before this field existed.
+         */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val seat: String? = null,
     ) : CognitiveEvent {
 
         override val eventType: EventType = EVENT_TYPE

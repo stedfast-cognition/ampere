@@ -857,4 +857,73 @@ class ArcTraceProjectionTest {
             ),
         ).getOrThrow()
     }
+
+    @Test
+    fun `a call's cached tokens and seat reach its invocation and the cached tokens its phase cost`() = runTest {
+        val runId = "run-cached"
+        saveCall(
+            runId = runId,
+            usage = TokenUsage(
+                inputTokens = 1_000,
+                outputTokens = 500,
+                cacheReadInputTokens = 600,
+                cacheWriteInputTokens = 200,
+            ),
+            seat = "planner",
+        )
+
+        val plan = assertNotNull(
+            projection.project(runId).getOrThrow().phases.firstOrNull { it.name == "PLAN" },
+        )
+
+        val invocation = plan.modelInvocations.single()
+        assertEquals(600, invocation.cacheReadInputTokens)
+        assertEquals(200, invocation.cacheWriteInputTokens)
+        assertEquals("planner", invocation.seat)
+        assertEquals(600, plan.wattCost.cacheReadInputTokens)
+        assertEquals(200, plan.wattCost.cacheWriteInputTokens)
+    }
+
+    @Test
+    fun `a run's usage leaves out a call of a run whose id contains its own`() = runTest {
+        // The legacy payload match finds `run-cost` inside `run-cost-2`'s row, and usage is a bill.
+        saveCall("run-cost", TokenUsage(inputTokens = 100, outputTokens = 10, estimatedCost = 0.01))
+        saveCall("run-cost-2", TokenUsage(inputTokens = 900, outputTokens = 90, estimatedCost = 0.09))
+
+        val usage = assertNotNull(projection.project("run-cost").getOrThrow().usage)
+
+        assertEquals(1, usage.total.modelCalls)
+        assertEquals(100, usage.total.inputTokens)
+        assertEquals(0.01, usage.total.estimatedUsd)
+    }
+
+    @Test
+    fun `a run's usage counts a call stored before its envelope named the run`() = runTest {
+        // `seedTrace` stores its rows with no envelope run, as an older build did.
+        seedTrace("run-legacy-cost")
+
+        val trace = projection.project("run-legacy-cost").getOrThrow()
+
+        assertEquals(trace.phases.sumOf { it.modelInvocations.size }, assertNotNull(trace.usage).total.modelCalls)
+    }
+
+    private suspend fun saveCall(runId: String, usage: TokenUsage, seat: String? = null) {
+        eventRepository.saveEvent(
+            ProviderCallCompletedEvent(
+                eventId = "complete-$runId",
+                timestamp = Instant.fromEpochMilliseconds(1_250),
+                eventSource = EventSource.Agent("planner-agent"),
+                workflowId = runId,
+                agentId = "planner-agent",
+                cognitivePhase = CognitivePhase.PLAN,
+                providerId = "anthropic",
+                modelId = "claude-sonnet-5",
+                usage = usage,
+                latencyMs = 250,
+                success = true,
+                seat = seat,
+            ),
+            envelope = EventEnvelope(runId = runId),
+        ).getOrThrow()
+    }
 }

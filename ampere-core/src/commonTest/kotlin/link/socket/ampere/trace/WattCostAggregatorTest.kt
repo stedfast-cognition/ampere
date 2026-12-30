@@ -58,4 +58,20 @@ class WattCostAggregatorTest {
         assertEquals(aggregator.costFor(usage), metered)
         assertEquals(2.25, metered.watts, absoluteTolerance = 0.0000001)
     }
+
+    @Test
+    fun `cached tokens are carried and summed without changing the Watts`() {
+        val aggregator = WattCostAggregator()
+        val uncached = TokenUsage(inputTokens = 1_000, outputTokens = 500)
+        val cached = uncached.copy(cacheReadInputTokens = 600, cacheWriteInputTokens = 200)
+
+        val cost = aggregator.costFor(cached)
+        val sum = cost.plus(cost).plus(aggregator.costFor(uncached))
+
+        assertEquals(600, cost.cacheReadInputTokens)
+        assertEquals(200, cost.cacheWriteInputTokens)
+        assertEquals(aggregator.costFor(uncached).watts, cost.watts)
+        assertEquals(1_200, sum.cacheReadInputTokens)
+        assertEquals(400, sum.cacheWriteInputTokens)
+    }
 }

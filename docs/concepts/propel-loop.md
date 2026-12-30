@@ -238,7 +238,9 @@ building against the loop; the H rows named below are its children.
   deprecated: a seat exists for the length of a run, so there is nothing dormant
   for it to wake.
 - **Reading a run back.** `ArcTraceProjection.project(runId)` — phases, model
-  invocations, Watt cost, the completion manifest of a cut-short run. See
+  invocations, Watt cost, the run's usage by agent, phase and model, the completion
+  manifest of a cut-short run. A hosted run reports that same usage on
+  `RunResult.usage` and `HostedRun.usage()` (AMPR-543). See
   [CognitionTrace](cognition-trace.md) for what is populated and what is empty.
 
 **Cannot drive:**

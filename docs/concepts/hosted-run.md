@@ -318,7 +318,7 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     back down. The run then ends `Partial` if an earlier step succeeded, else `Failed`. A
     quota is checked **before** a step and never during one, so the last admitted step can
     carry the run past its limit. A record that cannot be read, or holds a row this build
-    cannot decode, fails the step closed. A run with no quotas reads nothing. With quotas
+    cannot decode, fails the step closed. A run with no quotas reads nothing here. With quotas
     or without, every step's admission is on the record as a `PlanEvent.StepAdmitted` from
     the seat that runs it (AMPR-472), and a step a quota tripped carries the quota on its
     outcome as `StepOutcome.Failure.tripped` (`Quota.Count:steps`, `Quota.Tokens`,
@@ -536,6 +536,19 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     resolver that throws strands no hold. Of the rest of a `RoleConfig`, the run reads `id`,
     `tools` and `execution` (recorded on the plan's steps, not routed on); it does not read
     `title` or `reviews`.
+33. **A run says what it cost, from its record, and each call names its seat** (AMPR-543).
+    `buildSeat` hands each seat's agent its `RoleId.value`, which reaches
+    `ProviderCallCompletedEvent.seat` and `JudgmentRecorded.seat`; the agent id beside it is
+    still who made the call. `RunResult.usage` is `RunUsage.of` over the events filed under the
+    run id when `execute()` returned, taken before LEARN; `HostedRun.usage()` reads the record
+    again, so after `close()` it includes LEARN's call. It is the fold the trace uses
+    ([CognitionTrace](cognition-trace.md)), and a resumed run's covers both sides of the hold. A
+    record that cannot be read, or holds a row this build cannot decode, is an unknown spend, as
+    it is for a quota (invariant 19): `usage()` is a failure, `RunResult.usage` is null, the
+    failure is logged, and the run's status is what it was. Every run therefore reads its record
+    once as it settles. The two disagree with a token quota in one place: `RunUsage` counts
+    decision-endpoint tokens and `Rule.Quota.Tokens` does not. `usage()` has no default body, so
+    a consumer's own `HostedRun` fake has to implement it.
 
 ## How it composes
 
@@ -691,7 +704,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 |------|------|
 | `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
 | `HostedAgent` | Who fills a seat: id, role, sparks, charter (overrides the role's `instructions`, invariant 32), `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies), `outputBudgets: OutputBudgets` — the output caps of this seat's own PERCEIVE, PLAN, LEARN and reasoning-step calls, 500 / 1,000 / 1,000 / 4,000 by default (AMPR-546) |
-| `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`. `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
+| `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`, `usage()` (what the run has cost so far; invariant 33). `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
 | `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17) |
 | `RunRule` | `rule: Rule`, `hardness: Hardness`, `origin: String` — one consumer rule every step of the run is admitted against (AMPR-512). `origin` (`"principal"`, `"group"`, an Arc id) is carried, never interpreted, and not on the record: `StepAdmitted` names the rule by `Breaker.ruleName`. `Breaker.canEvaluate(rule)` says which kinds `open` accepts |
 | `PhaseCadence` / `PerceiveCadence` / `RecallCadence` / `LearnCadence` | When PERCEIVE, RECALL and LEARN run again inside a run (AMPR-481, row N4; AMPR-483, rows N3–N5; AMPR-484, row N8). `PerceiveCadence { OncePerRun, Record, WhenDrifted(moveAbove), EveryCycle, WhenMoved }` and `LearnCadence { AtClose, Record, WhenLesson(keepAbove), EveryCycle }` are sealed so acting values arrive without a break; `RecallCadence { OncePerRun, WithPerceive }`. `Record` is one decision call per executed cycle on the host seat carrying up to two questions; nothing moves and `RunResult` is identical. `WhenDrifted(moveAbove)` — `moveAbove` strictly in (0, 1), no default — is the same one call, read by `DriftReceptor`, plus one PERCEIVE model call for every cycle whose verdict was not `Holds`; `PerceiveCadence.EveryCycle` is one PERCEIVE per executed cycle with no judge; `PerceiveCadence.WhenMoved` — the recommended first acting value (AMPR-487) — is no decision call for drift and one PERCEIVE for every cycle after which the Field moved, its verdict from the judgeless `DriftReceptor`, with the lesson question, if asked, in a request of its own; `WithPerceive` is one RECALL beside every re-run PERCEIVE. `LearnCadence.WhenLesson(keepAbove)` — `keepAbove` strictly in (0, 1), no default — is the same one call again, the lesson question riding in the receptor's request, plus one deterministic knowledge row per seat that ran in a successful cycle whose `p(true)` reached the threshold, tagged `cycle:<n>`; `LearnCadence.EveryCycle` is those rows after every successful cycle with no judge. Neither touches the close-time LEARN. `open` refuses `Record`, `WhenDrifted` and `WhenLesson` on a host seat with no transport, and `Record`, `WhenDrifted` and `WhenMoved` with `FieldScope.Off` or a host with no `FieldService`; `WhenMoved` needs no transport, and the two `EveryCycle`s need nothing |
@@ -706,7 +719,7 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 | `RecallSource` / `Recalled` | The consumer-implemented corpus SPI (`memory/`, beside `MemoryStore`) and one item of it |
 | `PlanGate` / `PlanDecision` | `review(plan)` → `Approved(plan)` (possibly trimmed) or `Stopped(reason)`; `reviewChangedStep(step, approved, actual)` when a step is about to run with arguments the gate did not approve, defaulting to `review` of a one-step plan carrying `actual` |
 | `StepArguments` / `Task.Step.argumentsHash` | `canonical`, `hash` (SHA-256 hex) and `same` over a step's arguments: key order never matters, a value always does, and none / `null` / `{}` are one value |
-| `RunResult` / `RunStatus` | `cyclesUsed`, `stepOutcomes` (each with its `origin`), `outcome`, `readExternalContent`, `resumable` (true only for a `Held` run whose record was committed), `refusal` (the refusal that ended the run, else null; invariant 31); `Succeeded` / `Failed` / `Stopped` / `Held` / `Partial` |
+| `RunResult` / `RunStatus` | `cyclesUsed`, `stepOutcomes` (each with its `origin`), `outcome`, `readExternalContent`, `resumable` (true only for a `Held` run whose record was committed), `refusal` (the refusal that ended the run, else null; invariant 31), `usage` (what it had cost, or null when the record could not be read; invariant 33); `Succeeded` / `Failed` / `Stopped` / `Held` / `Partial` |
 | `HoldResolution` | How a person settled a hold: `Completed(details)` — the consumer performed the action, and `details` becomes the held step's result — or `Declined(reason)`, also used for an expired hold |
 | `HeldRunUnavailableException` | `resume` could not take the run up: `why` is `NoStore`, `NotHeld`, `StillOpen` or `AlreadyClaimed`. Thrown before anything is built or published |
 | `RunObservation` | What OBSERVE hands the verifier's Probes: run id, goal, cycle, prior results |
@@ -797,6 +810,8 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
   a call. It is also the seat's, not the run's: `plan`, `perceive` and `learn` act only on the
   host seat, which is the one that makes those calls, and `reasoningStep` on whichever seat the
   step was placed with.
+- **Billing a run from `RunResult.usage`.** It is taken before LEARN. A run under
+  `LearnPolicy.ModelBacked` makes one more call in `close()`; read `HostedRun.usage()` after it.
 - **Matching a step's error text to learn that the transport refused the call.** The text is
   the provider's and is free to change; the refusal is on the step, the plan and the result
   as an `UpstreamRefusal` (AMPR-520).

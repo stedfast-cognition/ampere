@@ -39,6 +39,8 @@ class WattCostAggregator(
             outputTokens = outputTokens,
             estimatedUsd = usage.estimatedCost,
             watts = watts,
+            cacheReadInputTokens = usage.cacheReadInputTokens ?: 0,
+            cacheWriteInputTokens = usage.cacheWriteInputTokens ?: 0,
         )
     }
 
@@ -51,6 +53,8 @@ class WattCostAggregator(
                 inputTokens = invocation.inputTokens,
                 outputTokens = invocation.outputTokens,
                 estimatedCost = invocation.estimatedUsd,
+                cacheReadInputTokens = invocation.cacheReadInputTokens,
+                cacheWriteInputTokens = invocation.cacheWriteInputTokens,
             ),
             cost,
         )

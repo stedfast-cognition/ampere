@@ -154,6 +154,15 @@ data class ProviderCallCompletedEvent(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val refusal: UpstreamRefusal? = null,
+    /**
+     * The seat of a hosted run that made the call: the roster's `RoleId.value` (AMPR-543).
+     * [agentId] names the agent filling it. Null for an agent that fills no seat.
+     *
+     * Never encoded while null, so a call with no seat is stored byte-identical to one
+     * written before this field existed.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val seat: String? = null,
 ) : TelemetryEvent {
 
     override val eventType: EventType = EVENT_TYPE
