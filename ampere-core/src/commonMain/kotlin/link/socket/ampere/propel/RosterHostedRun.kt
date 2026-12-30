@@ -1,13 +1,17 @@
 package link.socket.ampere.propel
 
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
+import kotlinx.serialization.json.JsonElement
 import link.socket.ampere.agents.domain.RunId
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.EventSource
@@ -181,8 +185,15 @@ import link.socket.ampere.util.logWith
  * every step request carries it — and is kept here only so a run that holds records it, and a
  * resumed run comes back to the same checkout.
  *
- * One run, one driver: the fields below are not synchronised, and two coroutines
- * driving the same run would interleave its phases.
+ * With [RunPolicy.maxConcurrentSteps] above 1, steps of one cycle run together (AMPR-549):
+ * `PlanExecutor` walks the ready set, two steps on one seat never overlap, a tool that does not
+ * declare `concurrentSafe` runs alone ([overlapRule]), and admissions are taken one at a time
+ * ([admissions]).
+ *
+ * One run, one driver: two coroutines driving the same run would interleave its phases. Inside
+ * EXECUTE the driver may have several steps running, so what [dispatch] changes it changes
+ * under [locked], and what it reads outside that lock is `@Volatile` and never mutated in
+ * place. Every other field is touched only between walks, by the driver.
  */
 @OptIn(AmpereExperimentalApi::class)
 internal class RosterHostedRun(
@@ -232,7 +243,13 @@ internal class RosterHostedRun(
     private val planTools: Set<Tool<*>>
         get() = roster.all().flatMapTo(linkedSetOf()) { role -> seats[role.id]?.agent?.effectiveTools.orEmpty() }
 
+    /** Guards what steps running together change about the run (AMPR-549). See [locked]. */
+    private val stateLock = Mutex()
+
+    @Volatile
     private var gatedPlan: Plan = Plan.blank
+
+    @Volatile
     private var stoppedAt: PlanDecision.Stopped? = null
     private var heldAt: StepOutcome.Held? = null
 
@@ -264,9 +281,11 @@ internal class RosterHostedRun(
      * failed step at the root of it (AMPR-450). A failed step maps to itself; its
      * dependents map to it, and so do theirs, which is what makes the skip transitive
      * without walking a graph. Step ids are unique across cycles (AMPR-424), so one map
-     * serves the whole run.
+     * serves the whole run. Replaced rather than changed, so a step being published can read
+     * it while another one fails.
      */
-    private val failedRoots = mutableMapOf<TaskId, TaskId>()
+    @Volatile
+    private var failedRoots: Map<TaskId, TaskId> = emptyMap()
     private val seatsThatRan = mutableSetOf<RoleId>()
 
     /**
@@ -279,26 +298,30 @@ internal class RosterHostedRun(
     private val cycleSeats = mutableSetOf<RoleId>()
     private var cyclesUsed: Int = 0
     private var lastPlanOutcome: Outcome = Outcome.blank
+
+    @Volatile
     private var cancellation: CancellationException? = null
     private var settled: RunResult? = null
     private var closed: Boolean = false
+
+    @Volatile
     private var shownExternal: Boolean = false
 
     /**
      * Where the first EXECUTE of a resumed run picks up the held cycle (AMPR-431): the
-     * remaining steps' place in the approved plan, and the outcomes of the steps before
-     * them, so the cycle folds to the outcome it would have had unbroken. Null for a run
+     * remaining steps' places in the approved plan, and the outcomes of the steps that ran
+     * before the hold, so the cycle folds to the outcome it would have had unbroken. Null for a run
      * that was opened, and consumed by the first cycle of one that was resumed.
      */
     private var resumePoint: ResumePoint? = null
 
     /**
-     * The approved plan's steps up to and including the held one, while [plan] is the rest
-     * of a resumed cycle (AMPR-431). Empty otherwise. A second hold in the same cycle is
-     * recorded with these put back in front, so its resume indexes and folds against the
-     * plan the person approved, not against the part of it left after the first hold.
+     * The whole plan the person approved, while [plan] is what remains of a resumed cycle
+     * (AMPR-431), or null. A second hold in the same cycle is recorded against this, so its
+     * resume indexes and folds against the approved plan and not the part of it left after the
+     * first hold.
      */
-    private var heldCycleHead: List<Task> = emptyList()
+    private var heldCyclePlan: Plan.ForTask? = null
 
     /** The reason a person declined the hold this run was resumed from, if they did. */
     private var declined: String? = null
@@ -857,7 +880,7 @@ internal class RosterHostedRun(
             val bounded = withinBounds(generatePlan(cycle, ideas, observed, corrections), cycle, observed, corrections)
             val generated = bounded.plan
             host.agent.rememberNewPlan(generated)
-            heldCycleHead = emptyList()
+            heldCyclePlan = null
 
             if (lifecycle == null) {
                 lifecycle = host.door.openTaskLifecycle(
@@ -1027,7 +1050,11 @@ internal class RosterHostedRun(
             // held step was the plan's last, so the cycle is folded and asked about, and it
             // is not read as a planner with nothing left to ask for.
             val finishingHeldCycle = resumePoint != null
-            val executes = stoppedAt == null && (gatedPlan.tasks.isNotEmpty() || finishingHeldCycle)
+            // A run resumed while a second step of its cycle was held is still held (AMPR-549),
+            // and walks nothing.
+            val executes = heldAt == null &&
+                stoppedAt == null &&
+                (gatedPlan.tasks.isNotEmpty() || finishingHeldCycle)
             if (executes) {
                 runCycle(gatedPlan)
                 // The Arc's completion question, asked of this cycle's outcome and
@@ -1158,14 +1185,14 @@ internal class RosterHostedRun(
     /**
      * One EXECUTE: every step of [plan], each on the seat it was assigned to.
      *
-     * [PlanExecutor] does the walking — the sequential order, the running chain of
-     * results, the stop on a critical failure or a hold and the skipping of what came
-     * after it, and the `PlanStepStarted` / `PlanStepCompleted` pair per step (row H5).
-     * It is handed a door per step rather than one door, so each pair leaves through the
-     * seat that ran the step; the run-level door is the fallback for a step no seat
-     * claimed. A step skipped because a step it depends on failed ran on no seat, so its
-     * pair leaves through the host's door: the skip is the run's decision, not the
-     * assigned seat's work.
+     * [PlanExecutor] does the walking — the order, which steps run together under
+     * [RunPolicy.maxConcurrentSteps] (AMPR-549), the running chain of results, the stop on a
+     * critical failure or a hold and the skipping of what came after it, and the
+     * `PlanStepStarted` / `PlanStepCompleted` pair per step (row H5). It is handed a door per
+     * step rather than one door, so each pair leaves through the seat that ran the step; the
+     * run-level door is the fallback for a step no seat claimed. A step skipped because a step
+     * it depends on failed ran on no seat, so its pair leaves through the host's door: the
+     * skip is the run's decision, not the assigned seat's work.
      *
      * A failed step does not stop the walk here (AMPR-450). [dispatch] hands
      * `PlanExecutor` the failure as non-critical, and skips each later step that
@@ -1189,27 +1216,38 @@ internal class RosterHostedRun(
      * stopped plan does: nothing more is about to run.
      */
     private suspend fun runCycle(toRun: Plan) {
-        // The held cycle of a resumed run is walked from the step after the held one, with
-        // the approved plan's indices, and folded with the steps that ran before the hold.
+        // The held cycle of a resumed run is walked over the steps that had not run, with the
+        // approved plan's indices, and folded with the ones that had.
         val resuming = resumePoint
         resumePoint = null
         cycleSeats.clear()
         lessonJudgment = null
+        val approved = heldCyclePlan ?: toRun
         val execution = host.phases.withPhase(CognitivePhase.EXECUTE, runId, cyclesUsed) {
             // The summary is the walk's (PlanExecutor's default), not the host seat's: the
             // seat is the door's identity on every pair, not an executor (AMPR-443).
+            val mayOverlap = overlapRule(toRun)
             stepWalker().execute(
                 plan = toRun,
                 priorResults = results.toList(),
-                firstStepIndex = resuming?.firstStepIndex ?: 0,
-                totalSteps = resuming?.totalSteps ?: toRun.tasks.size,
+                stepIndices = resuming?.stepIndices ?: toRun.tasks.indices.toList(),
+                totalSteps = approved.tasks.size,
                 earlierStepOutcomes = resuming?.earlierStepOutcomes.orEmpty(),
+                maxConcurrentSteps = policy.maxConcurrentSteps,
+                mayOverlap = mayOverlap,
             ) { step, context ->
                 dispatch(step, context.priorResults)
             }
         }
+        stepSeats = emptyMap()
 
         results += execution.stepOutcomes
+        if (resuming != null) {
+            // A cycle whose steps overlapped may have ended a later step before the hold than
+            // some that ran after it; the run reports them in the order of the approved plan.
+            val order = approved.tasks.withIndex().associate { (index, step) -> step.id to index }
+            results.sortBy { order[it.id] ?: -1 }
+        }
         cycleResults = execution.stepOutcomes
         lastPlanOutcome = execution.outcome
 
@@ -1231,6 +1269,40 @@ internal class RosterHostedRun(
             if (failedDependencyOf(step) != null) host.door else seatFor(step).door
         },
     )
+
+    /**
+     * Which steps of [toRun] may run at the same time (AMPR-549), and where each one runs.
+     *
+     * Two steps on one seat never do: a seat is one agent with one spark stack, one phase
+     * bracket and one door, and holds one step at a time. A step that names a tool runs beside
+     * others only when its tool declares `concurrentSafe`; one whose tool its seat does not
+     * have fails at dispatch, and is taken as unsafe on the way there. A reasoning step touches
+     * nothing outside its seat, so only the seat holds it back.
+     *
+     * Read once, before the walk, into [stepSeats]: finding a step's seat reads the live tools
+     * of every seat, whose spark stacks the steps running are changing. A run that walks one
+     * step at a time reads nothing here and finds each seat live, as it always did.
+     */
+    private fun overlapRule(toRun: Plan): (Task, Task) -> Boolean {
+        if (policy.maxConcurrentSteps == 1) return { _, _ -> false }
+        val placed = toRun.tasks.associate { it.id to seatFor(it) }
+        val overlaps = toRun.tasks.filter { step ->
+            val toolId = step.planStepToolId ?: return@filter true
+            placed.getValue(step.id).toolFor(toolId)?.concurrentSafe == true
+        }.mapTo(mutableSetOf()) { it.id }
+        stepSeats = placed
+        return { one, other ->
+            one.id in overlaps && other.id in overlaps && placed[one.id] !== placed[other.id]
+        }
+    }
+
+    /**
+     * Changes the run's state from a step that others may be running beside (AMPR-549). Under
+     * [NonCancellable], because what a step did is recorded whether or not the run was
+     * cancelled while it did it. [change] does not suspend, so nothing waits here for long.
+     */
+    private suspend fun <T> locked(change: () -> T): T =
+        withContext(NonCancellable) { stateLock.withLock { change() } }
 
     /**
      * The questions a cycle that executed is asked, recorded and never read (AMPR-421).
@@ -1610,6 +1682,42 @@ internal class RosterHostedRun(
     }
 
     /**
+     * The turn each step takes to be admitted, for a run whose steps can overlap (AMPR-549):
+     * two admitted together would each read a step quota that neither had yet spent. Null for
+     * a run that walks one step at a time.
+     */
+    private val admissions: StepAdmissions? = if (policy.maxConcurrentSteps > 1) StepAdmissions() else null
+
+    /**
+     * The seat each step of the cycle being walked runs on, when steps can overlap (AMPR-549).
+     * Empty otherwise. See [overlapRule].
+     */
+    @Volatile
+    private var stepSeats: Map<TaskId, HostedSeat> = emptyMap()
+
+    /**
+     * The consumer's gate, asked about one changed step at a time (AMPR-549). A person is
+     * behind it, and two sheets at once are two questions about one plan. A stop is noted
+     * before the next step in line is let through, so nobody is asked about a run they have
+     * just stopped: that step is answered with the same stop.
+     */
+    private val stepGate: PlanGate = object : PlanGate {
+        private val asking = Mutex()
+
+        override suspend fun review(plan: Plan): PlanDecision = policy.planGate.review(plan)
+
+        override suspend fun reviewChangedStep(
+            step: Task.Step,
+            approved: JsonElement?,
+            actual: JsonElement,
+        ): PlanDecision = asking.withLock {
+            stoppedAt ?: policy.planGate.reviewChangedStep(step, approved, actual).also { decided ->
+                if (decided is PlanDecision.Stopped) locked { stoppedAt = decided }
+            }
+        }
+    }
+
+    /**
      * Runs [step] on its seat, or skips it because the run was stopped or a step it
      * depends on failed.
      *
@@ -1656,16 +1764,20 @@ internal class RosterHostedRun(
             )
         }
         failedDependencyOf(step)?.let { failed ->
-            failedRoots[step.id] = failed
+            locked { failedRoots = failedRoots + (step.id to failed) }
+            // On the record this skip counts against a step quota like any other completion.
+            admissions?.inTurn(step.id) { }
             return StepResult.skip(description = description, reason = "depends on failed step $failed")
         }
 
         val seat = seatFor(step)
-        seatsThatRan += seat.role
-        cycleSeats += seat.role
+        locked {
+            seatsThatRan += seat.role
+            cycleSeats += seat.role
+        }
         val handed = resultsFor(step, priorResults)
         aboutToShow(handed)
-        val argumentGate = StepArgumentGate.forStep(step, policy.planGate)
+        val argumentGate = StepArgumentGate.forStep(step, stepGate)
         val result = try {
             seat.phases.withPhase(CognitivePhase.EXECUTE, runId, cyclesUsed) {
                 withContext(argumentGate ?: EmptyCoroutineContext) {
@@ -1675,6 +1787,7 @@ internal class RosterHostedRun(
                         parentTask = goal,
                         priorResults = handed,
                         runRules = rulesFor(seat),
+                        admissions = admissions,
                     )
                 }
             }
@@ -1697,28 +1810,29 @@ internal class RosterHostedRun(
 
         when (val regated = argumentGate?.decision) {
             null -> Unit
-            is Regated.Approved -> gatedPlan = gatedPlan.withStepArguments(step.id, regated.arguments)
+            is Regated.Approved -> locked {
+                gatedPlan = gatedPlan.withStepArguments(step.id, regated.arguments)
+            }
             Regated.Removed -> return StepResult.Skipped(
                 description = description,
                 reason = "Skipped: ${StepArgumentGate.REMOVED}",
             )
-            is Regated.Stopped -> {
-                stoppedAt = regated.decision
-                return StepResult.Skipped(
-                    description = description,
-                    reason = "Skipped: the plan gate stopped the run once this step's " +
-                        "arguments changed (${regated.decision.reason})",
-                )
-            }
+            // [stepGate] has already marked the run stopped.
+            is Regated.Stopped -> return StepResult.Skipped(
+                description = description,
+                reason = "Skipped: the plan gate stopped the run once this step's " +
+                    "arguments changed (${regated.decision.reason})",
+            )
         }
 
         if (result !is StepResult.Failure) return result
-        failedRoots[step.id] = step.id
+        locked { failedRoots = failedRoots + (step.id to step.id) }
         result.refusal?.takeUnless { it.retryCanHelp }?.let { refused ->
-            refusedStep = refused
+            locked { if (refusedStep == null) refusedStep = refused }
             return result.copy(isCritical = true)
         }
-        return if (coroutineContext.isActive && !quotaReached()) result.copy(isCritical = false) else result
+        val onlyThisStep = coroutineContext.isActive && !quotaReached(besides = step.id)
+        return if (onlyThisStep) result.copy(isCritical = false) else result
     }
 
     /**
@@ -1740,9 +1854,15 @@ internal class RosterHostedRun(
      * Whether a run-wide quota is reached now, read from the record as the seat's Breaker
      * reads it. A record that cannot be read answers no: the next step's own admission fails
      * closed on the same read, so nothing is let through on it.
+     *
+     * When steps can overlap, a step quota counts the ones still running too, but not
+     * [besides], the step whose failure is being weighed (AMPR-549).
      */
-    private suspend fun quotaReached(): Boolean =
-        quotaCheck?.admit(tool = null, rules = quotaRules)?.getOrNull() is Admission.Trip
+    private suspend fun quotaReached(besides: TaskId? = null): Boolean {
+        val inFlight = besides?.let { admissions?.besides(it) }.orEmpty()
+        return quotaCheck?.admitDetailed(tool = null, rules = quotaRules, inFlight = inFlight)
+            ?.getOrNull()?.admission is Admission.Trip
+    }
 
     /**
      * The failed step [step] cannot run without, or null when it can run (AMPR-450).
@@ -1773,8 +1893,11 @@ internal class RosterHostedRun(
      * means: thinking the plan did not delegate. [Roster.seatRunning] is the same
      * question asked of the roster's *declared* tool ids; this asks it of the tools
      * actually wired into each seat, which is the set that can be dispatched against.
+     *
+     * While steps can overlap the answer is the one read before the walk ([stepSeats]).
      */
     private fun seatFor(step: Task): HostedSeat {
+        stepSeats[step.id]?.let { return it }
         (step.planStepSeat as? AssignedTo.Agent)?.let { assigned ->
             seats.values.firstOrNull { it.id == assigned.agentId }?.let { return it }
         }
@@ -1815,13 +1938,12 @@ internal class RosterHostedRun(
             hostAgentId = host.id,
             goal = goal,
             cycle = cyclesUsed,
-            plan = gatedPlan.let { remaining ->
-                if (heldCycleHead.isNotEmpty() && remaining is Plan.ForTask) {
-                    remaining.copy(tasks = heldCycleHead + remaining.tasks)
-                } else {
-                    remaining
-                }
-            },
+            // After a resume `gatedPlan` is only the steps that remained, carrying any
+            // arguments the gate has approved since; the rest are as they were approved.
+            plan = heldCyclePlan?.let { approved ->
+                val remaining = gatedPlan.tasks.associateBy { it.id }
+                approved.copy(tasks = approved.tasks.map { remaining[it.id] ?: it })
+            } ?: gatedPlan,
             results = results.toList(),
             heldStepId = held.id,
             reason = held.reason,
@@ -1871,20 +1993,24 @@ internal class RosterHostedRun(
      * re-attached, so it is not created or started a second time. What is not: anything a
      * model said for the held cycle. No PERCEIVE, no PLAN, and no gate.
      *
-     * [HoldResolution.Completed]: RECALL runs again, since the corpus may have moved while
-     * the person decided, and then OBSERVE; neither calls a model. The held step becomes a
-     * success carrying the consumer's report, the skips `PlanExecutor` wrote after it are
-     * dropped — those steps are about to run — and [plan] becomes the steps after it,
-     * which [execute] walks as the rest of the held cycle. The held step's
-     * `PlanStepCompleted` goes out through the door of its seat, as it would have had the
-     * step finished then, and the run's task records one `TaskProgressed`.
+     * [HoldResolution.Completed]: RECALL runs again, since the corpus may have moved while the
+     * person decided, and then OBSERVE; neither calls a model. The held step becomes a success
+     * carrying the consumer's report, the skips `PlanExecutor` wrote for the steps it never
+     * started are dropped — those steps are about to run — and [plan] becomes those steps,
+     * which [execute] walks as the rest of the held cycle. In a run that walks one step at a
+     * time they are the steps after the held one. Where steps overlapped (AMPR-549) one of
+     * those may have finished while the other held: it is settled and does not run again. The
+     * held step's `PlanStepCompleted` goes out through the door of its seat, as it would have
+     * had the step finished then, and the run's task records one `TaskProgressed`.
      *
      * [HoldResolution.Declined]: the held step becomes a critical failure whose error
      * begins `Declined:`, the skips after it stay, its `PlanStepCompleted` goes out, and
      * [plan] is empty — [execute] runs and plans nothing, and the run ends failed.
      *
      * Ampere never re-runs the held tool: the step's result is [resolution]'s, and nothing
-     * here dispatches.
+     * here dispatches. That holds for a second step held in the same cycle, which only a tool
+     * that wrongly declares itself `concurrentSafe` can leave: the run is held on it at once,
+     * walks nothing, and is recorded again for that hold's own resolution.
      */
     suspend fun resume(record: HeldRun, resolution: HoldResolution) {
         ownsRecord = true
@@ -1905,12 +2031,14 @@ internal class RosterHostedRun(
         ideas = record.ideas
         cyclesUsed = record.cycle
         record.seatsThatRan.mapTo(seatsThatRan) { RoleId(it) }
-        results += record.results.take(heldResult)
+        val cycleSteps = approved.tasks.mapTo(mutableSetOf()) { it.id }
+        fun neverStarted(outcome: StepOutcome) = outcome.id in cycleSteps && PlanExecutor.neverStarted(outcome)
+        results += record.results.filterIndexed { index, outcome -> index != heldResult && !neverStarted(outcome) }
         // Whether those results were put in front of a model before the hold is not on the
         // record, so a run with any outside content behind it is taken to have shown it:
         // the error is toward a tighter write gate (AMPR-453).
         if (results.any { it.origin == ContentOrigin.External }) shownExternal = true
-        restoreFailedRoots(approved.tasks.take(heldIndex))
+        restoreFailedRoots(approved.tasks)
         lifecycle = host.door.reattachTaskLifecycle(
             taskId = runId,
             runId = runId,
@@ -1943,7 +2071,11 @@ internal class RosterHostedRun(
                 origin = ContentOrigin.External,
             )
         }
-        results += settledStep
+        val whole = record.results.toMutableList().also { it[heldResult] = settledStep }
+        val stillHeld = whole.firstNotNullOfOrNull { it as? StepOutcome.Held }
+        val walksOn = resolution is HoldResolution.Completed && stillHeld == null
+        results.clear()
+        results += if (walksOn) whole.filterNot(::neverStarted) else whole
         stepWalker().publishStepCompleted(
             plan = approved,
             step = heldStep,
@@ -1952,58 +2084,59 @@ internal class RosterHostedRun(
             outcome = settledStep,
         )
 
-        val cycleBefore = approved.tasks.take(heldIndex).mapTo(mutableSetOf()) { it.id }
-        val earlier = record.results.filter { it.id in cycleBefore } + settledStep
-        val remaining = approved.copy(tasks = approved.tasks.drop(heldIndex + 1))
+        val earlier = results.filter { it.id in cycleSteps }
+        lastPlanOutcome = foldHeldCycle(approved, earlier)
 
         when (resolution) {
             is HoldResolution.Completed -> {
-                gatedPlan = remaining
-                heldCycleHead = approved.tasks.take(heldIndex + 1)
-                resumePoint = ResumePoint(
-                    firstStepIndex = heldIndex + 1,
-                    totalSteps = approved.tasks.size,
-                    earlierStepOutcomes = earlier,
-                )
-                lastPlanOutcome = foldHeldCycle(approved, heldIndex + 1, earlier)
+                val settled = whole.filterNot(::neverStarted).mapTo(mutableSetOf()) { it.id }
+                val remaining = approved.tasks.withIndex().filter { (_, step) -> step.id !in settled }
+                gatedPlan = approved.copy(tasks = remaining.map { it.value })
+                heldCyclePlan = approved
                 lifecycle?.progressed("Resumed: the held step ${held.id} was completed")
+                if (stillHeld == null) {
+                    resumePoint = ResumePoint(
+                        stepIndices = remaining.map { it.index },
+                        earlierStepOutcomes = earlier,
+                    )
+                } else {
+                    heldAt = stillHeld
+                    lifecycle?.blocked(blockedByTaskId = stillHeld.id, reason = stillHeld.reason)
+                }
             }
             is HoldResolution.Declined -> {
-                failedRoots[held.id] = held.id
-                val skippedAfter = record.results.drop(heldResult + 1)
-                results += skippedAfter
+                failedRoots = failedRoots + (held.id to held.id)
                 declined = resolution.reason
                 gatedPlan = Plan.blank
-                lastPlanOutcome = foldHeldCycle(approved, approved.tasks.size, earlier + skippedAfter)
             }
         }
     }
 
     /**
      * Puts back which failure each step of the held cycle cannot run without (AMPR-450),
-     * from the outcomes before the held step: a failure roots itself, and a step skipped
+     * from the outcomes of the steps that ran: a failure roots itself, and a step skipped
      * for a failed dependency roots where that dependency does. Read off the plan's own
      * `dependsOn`, as [dispatch] reads it, rather than off a skip's text.
      */
-    private fun restoreFailedRoots(before: List<Task>) {
-        results.forEach { if (it is StepOutcome.Failure) failedRoots[it.id] = it.id }
-        before.forEach { step ->
+    private fun restoreFailedRoots(steps: List<Task>) {
+        results.forEach { if (it is StepOutcome.Failure) failedRoots = failedRoots + (it.id to it.id) }
+        steps.forEach { step ->
             if (step.id in failedRoots) return@forEach
             val skipped = results.any { it.id == step.id && it is StepOutcome.Skipped }
-            if (skipped) failedDependencyOf(step)?.let { failedRoots[step.id] = it }
+            if (skipped) failedDependencyOf(step)?.let { failedRoots = failedRoots + (step.id to it) }
         }
     }
 
     /**
-     * The held cycle's outcome as it stands, with [walked] in place of its steps up to
-     * [walkedUpTo] and nothing walked beyond. `PlanExecutor` folds it so it reads exactly as
-     * an unbroken cycle's would; nothing is dispatched or published.
+     * The held cycle's outcome as it stands, from what its steps ended as. `PlanExecutor`
+     * folds it so it reads exactly as an unbroken cycle's would; nothing is dispatched or
+     * published.
      */
-    private suspend fun foldHeldCycle(approved: Plan.ForTask, walkedUpTo: Int, walked: List<StepOutcome>): Outcome =
+    private suspend fun foldHeldCycle(approved: Plan.ForTask, walked: List<StepOutcome>): Outcome =
         PlanExecutor(runId = runId).execute(
             plan = approved.copy(tasks = emptyList()),
             priorResults = results.toList(),
-            firstStepIndex = walkedUpTo,
+            stepIndices = emptyList(),
             totalSteps = approved.tasks.size,
             earlierStepOutcomes = walked,
         ) { _, _ -> error("a fold walks no step") }.outcome
@@ -2390,13 +2523,11 @@ private fun Plan.withTasks(kept: List<Task>): Plan = when (this) {
 /**
  * Where a resumed run's first EXECUTE picks the held cycle up (AMPR-431).
  *
- * @property firstStepIndex The first remaining step's index in the approved plan.
- * @property totalSteps The approved plan's step count.
- * @property earlierStepOutcomes The held cycle's outcomes up to and including the settled
- *   held step, which the walk folds with the remaining steps'.
+ * @property stepIndices Each remaining step's index in the approved plan, in plan order.
+ * @property earlierStepOutcomes What the held cycle's other steps ended as, the settled held
+ *   step's among them, which the walk folds with the remaining steps'.
  */
 private class ResumePoint(
-    val firstStepIndex: Int,
-    val totalSteps: Int,
+    val stepIndices: List<Int>,
     val earlierStepOutcomes: List<StepOutcome>,
 )

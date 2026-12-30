@@ -93,6 +93,20 @@ sealed interface Tool<Context : ExecutionContext> {
         get() = ContentOrigin.External
 
     /**
+     * Whether a hosted run may run this tool while other steps are running (AMPR-549).
+     *
+     * Read only by a run opened with `RunPolicy.maxConcurrentSteps` above 1, which otherwise
+     * runs the step that names this tool alone. False unless the tool declares it, and an
+     * [McpTool] never does. A tool that declares it says three things about itself: it shares
+     * no mutable state with any other tool of the run, itself on another seat included; it
+     * does not depend on what else is running; and it never returns
+     * [Held][link.socket.ampere.agents.domain.outcome.ExecutionOutcome.Held], because a hold
+     * stops the run while the steps beside it are still doing their work.
+     */
+    val concurrentSafe: Boolean
+        get() = false
+
+    /**
      * Executes the tool with the given request parameters.
      *
      * @param executionRequest parameters, context, and instructions for the execution.
@@ -119,6 +133,8 @@ sealed interface Tool<Context : ExecutionContext> {
  * for the schema subset AMPERE reads.
  * @property resultOrigin Where this tool's results come from (AMPR-453). Leave it
  * [ContentOrigin.External] unless the tool provably returns only run-internal content.
+ * @property concurrentSafe Whether a hosted run may run this tool beside other steps
+ * (AMPR-549). Never true for a tool that can hold.
  */
 @Serializable
 data class FunctionTool<Context : ExecutionContext>(
@@ -197,6 +213,13 @@ data class FunctionTool<Context : ExecutionContext>(
      */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     override val resultOrigin: ContentOrigin = ContentOrigin.External,
+
+    /**
+     * Whether other steps may run beside this tool (AMPR-549). Never written when it is the
+     * default, so a tool that does not declare it serializes as it did before.
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    override val concurrentSafe: Boolean = false,
 ) : Tool<Context> {
 
     override suspend fun execute(executionRequest: ExecutionRequest<Context>): Outcome {

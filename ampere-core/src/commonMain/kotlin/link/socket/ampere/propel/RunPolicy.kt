@@ -34,7 +34,7 @@ import link.socket.ampere.memory.RecallSource
  *   state a decision call is given ([asDecisionState]). Only read when something is
  *   asked. Longer text is cut there and an ellipsis appended, so a decision model sees
  *   that a result was a fragment.
- * @property quotas The run's token, wall-clock and step ceilings (AMPR-445). Each one set
+ * @property quotas The run's token, USD, wall-clock and step ceilings (AMPR-445). Each one set
  *   is a Hard rule the Breaker admits every step against, read from the run's persisted
  *   events. The default sets none. See [RunQuotas].
  * @property maxStepsPerCycle The most steps one cycle may execute, or null — the
@@ -73,6 +73,18 @@ import link.socket.ampere.memory.RecallSource
  *   [StepResults]; the default hands every step every result.
  * @property verdicts What the run does when one of the verifier seat's probes is `Violated`
  *   (AMPR-548). See [VerdictPolicy]; the default records the verdict and changes nothing.
+ * @property maxConcurrentSteps The most steps of one cycle that may be running at once
+ *   (AMPR-549). The default of 1 runs them one at a time in plan order. Above 1 a step is
+ *   ready once every step it depends on has ended, and ready steps start in plan order as far
+ *   as three rules let them: this limit, one step at a time per seat, and a tool that does not
+ *   declare `Tool.concurrentSafe` runs alone. It needs [StepResults.Dependencies], and any
+ *   other pairing is refused: under [StepResults.All] a step would be owed the results of
+ *   steps still running. A hold, a stop at the gate, a reached quota, a refusal no retry can
+ *   help or a cancellation starts nothing new, and the steps already running finish. So a
+ *   token, USD or wall-clock quota, which is checked before a step and never during one, can be
+ *   passed by every step then running, where at 1 it is passed by one; the step quota counts
+ *   the steps running and is not. Steps interleave on the dispatcher that called `execute()`,
+ *   so a tool that blocks its thread can still hold up the others.
  */
 @AmpereStableApi
 data class RunPolicy(
@@ -89,6 +101,7 @@ data class RunPolicy(
     val rules: List<RunRule> = emptyList(),
     val stepResults: StepResults = StepResults.All,
     val verdicts: VerdictPolicy = VerdictPolicy.Record,
+    val maxConcurrentSteps: Int = 1,
 ) {
 
     init {
@@ -98,6 +111,13 @@ data class RunPolicy(
         }
         require(maxStepsPerCycle == null || maxStepsPerCycle >= 1) {
             "a capped cycle runs at least one step; got $maxStepsPerCycle"
+        }
+        require(maxConcurrentSteps >= 1) {
+            "a run runs at least one step at a time; got $maxConcurrentSteps"
+        }
+        require(maxConcurrentSteps == 1 || stepResults == StepResults.Dependencies) {
+            "steps can run together only when each is handed just the results it depends on: " +
+                "maxConcurrentSteps = $maxConcurrentSteps needs StepResults.Dependencies; got $stepResults"
         }
     }
 }
@@ -841,6 +861,10 @@ interface PlanGate {
      * - [PlanDecision.Stopped] ends the run `Stopped`, exactly as a stopped plan does: the
      *   step does not run, every later step of the plan is skipped, and no further cycle
      *   is planned.
+     *
+     * One call is outstanding at a time, even when [RunPolicy.maxConcurrentSteps] lets steps
+     * run together (AMPR-549): the next step whose arguments changed waits for this answer,
+     * and is skipped without being asked about when the answer is a stop.
      *
      * The default asks [review] about a one-step plan carrying [step] with [actual], so a
      * gate written before this method existed reviews the changed step as it would any
