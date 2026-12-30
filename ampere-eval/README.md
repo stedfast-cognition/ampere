@@ -32,6 +32,7 @@ Depends on `:ampere-core`. Persists traces through its own SQLDelight
 | `JudgeMeter`           | Grades via an LLM judge. Not used by the suite below — it is not deterministic.       |
 | `EvalCase`             | A seed plus the meters and tolerance that grade the Arc run it triggers.             |
 | `Bench`                | Runs a suite of cases in `Replay` or `Live` mode, effect-free, and reports.          |
+| `RunBench`             | Opens the same goals as hosted runs under named arms and reports goals met and cost.  |
 
 ---
 
@@ -376,6 +377,88 @@ and are committed — the corpus is constructed, so they hold nothing private �
 and `GoalMetRecordedBenchTest` replays every file through `PlaybackDecisionClient`
 and reproduces the report's headline numbers offline. It also writes the full
 rendered report to `build/reports/decide/goal-met.md`.
+
+## The run bench
+
+Which roster, on which models, meets a goal, and for how much? The run bench
+(AMPR-555) opens the same goals as hosted runs under named arms and reports, per
+arm, how many goals were met and what they cost in model calls, tokens, USD and
+wall-clock, in total and per seat.
+
+The Arc bench above still calls no model: it runs an Arc on a no-op executor
+with no transport, so it can say that an Arc's behaviour changed and nothing
+about how well a goal was met. The run bench is the one that reaches a model.
+
+- The bench: `src/commonMain/kotlin/.../run/` holds `RunCase`, `RunArm`,
+  `RunBench`, `RunBenchReport`, `UsageBudget`, and the `RunRecorder` and
+  `RunPlayback` transports.
+- The goals: `src/jvmTest/kotlin/.../run/RunBenchCorpus.kt`.
+- The gates: `RunBenchTest`, `UsageBudgetTest`, `RunBenchPlaybackTest`,
+  `RunBenchCorpusTest`, `RunBenchLiveTest`. All offline, on a scripted transport
+  with fixed usage, in plain `jvmTest`.
+
+### Goal met is the case's own check
+
+A `RunCheck` reads the text the run's steps produced. `RunStatus` is recorded
+beside it and is never the score: a run ends `Succeeded` when no step failed,
+whatever it answered. Each committed goal asks for its result on a line of its
+own, and `FinalAnswerCheck` holds the run to the last such line it wrote.
+`RunBenchCorpusTest` works every expected answer out again from the goal's
+facts.
+
+### The arms
+
+| arm | seats |
+| -- | -- |
+| `solo-large` | one seat on the large model |
+| `trio-tiered` | a host on the large model that plans, and two workers on a small one |
+
+Both have the same policy: one cycle of at most five steps. The models are
+`RunArms.LARGE` and `RunArms.SMALL`, named through the catalogue.
+
+### What a run cost
+
+The numbers are the run's own, `HostedRun.usage()` read after LEARN; the bench
+only adds runs together. A `UsageBudget` turns one run's usage into a `Reading`,
+so a run over budget fails as any meter does. A limit the usage cannot answer
+fails too: a cost nobody knows is not within budget.
+
+### Recording and replay
+
+A recording is one `RecordedRunCall` per line: the reply, usage, served model
+and latency, keyed by case, arm, repeat, seat and the call's place among that
+seat's calls, with a digest of the request. The request itself is not kept.
+
+On replay the digest must match. A request that changed, a call with no
+recording, and a recorded call nobody made each end the bench with a
+`StaleRunRecordingException` and no report. The digest covers the whole request
+except the build time in the PERCEIVE prompt, so a change to a prompt, a model
+or the loop means recording again.
+
+Two numbers can differ from the live run's. A replay's wall-clock is its
+calls' latencies on a `PlaybackClock`, without Ampere's own overhead between
+them. A call whose transport reported no USD is priced by the bundled catalogue
+as it stands at replay.
+
+### Running it
+
+```bash
+# The gates. Offline; part of :ampere-eval:jvmTest.
+./gradlew :ampere-eval:jvmTest --tests "link.socket.ampere.eval.run.*"
+
+# The plan and its call count. Sends nothing.
+./gradlew :ampere-eval:runBenchLive -PrunDryRun=true
+
+# The live arms. Network, and it spends money: running this is the approval.
+# The key is `anthropic_api_key` in local.properties; an arm without it is
+# skipped and named.
+./gradlew :ampere-eval:runBenchLive
+./gradlew :ampere-eval:runBenchLive -PrunArms=solo-large -PrunCases=stock-ledger -PrunRepeats=1
+```
+
+A live run replaces `src/jvmTest/resources/run/recorded/<arm>.jsonl` for each
+arm it runs, a narrowed one included. Recordings are committed and public, so
+the goals hold constructed facts only. None is committed yet.
 
 ## Re-recording a golden trace
 

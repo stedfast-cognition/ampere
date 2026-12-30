@@ -87,6 +87,9 @@ kotlin {
                 implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.6.1")
                 implementation("app.cash.sqldelight:runtime:2.2.1")
                 implementation("com.squareup.okio:okio:3.11.0")
+                // AMPR-555: the run bench's recording and playback transports are
+                // `UpstreamLlmClient`s, whose request and reply types are this client's.
+                implementation("com.aallam.openai:openai-client:4.0.1")
             }
         }
         val commonTest by getting {
@@ -107,11 +110,9 @@ kotlin {
                     exclude(group = "org.jetbrains.kotlin", module = "kotlin-test-junit")
                 }
                 // AMPR-422: the live goal-met run binds the hosted System One adapter over a Ktor
-                // client (a mock engine in its offline tests) and meters the chat transport under
-                // the model-backed adapter. Test classpath only; commonMain gains no dependency.
+                // client (a mock engine in its offline tests). Test classpath only.
                 implementation("io.ktor:ktor-client-core:3.2.2")
                 implementation("io.ktor:ktor-client-mock:3.2.2")
-                implementation("com.aallam.openai:openai-client:4.0.1")
             }
         }
     }
@@ -315,6 +316,49 @@ val perceptionDriftBenchLive by tasks.registering(Test::class) {
         "decideLimit" to "ampere.eval.decide.limit",
         "decideRepeats" to "ampere.eval.decide.repeats",
         "decideParallelism" to "ampere.eval.decide.parallelism",
+    ).forEach { (gradleProperty, systemPropertyName) ->
+        providers.gradleProperty(gradleProperty).orNull?.let { systemProperty(systemPropertyName, it) }
+    }
+
+    outputs.upToDateWhen { false }
+    testLogging { showStandardStreams = true }
+}
+
+// endregion
+
+// region — AMPR-555: the run bench
+
+/**
+ * The live run bench: every arm over the committed goals, each as a real hosted run, its model
+ * calls recorded to `run/recorded/<arm>.jsonl` for offline replay. Never runs in CI;
+ * `RunBenchLiveTest` does nothing unless this task set the directory property. The credential is
+ * the generative provider's key as the bundled client reads it; an arm without it is skipped and
+ * named. Running this task is the approval for calls to that endpoint, and it spends money.
+ *
+ * `-PrunDryRun=true` prints the plan and its call count and sends nothing. `-PrunArms=a,b`,
+ * `-PrunCases=a,b` and `-PrunRepeats=n` narrow a run.
+ */
+val runBenchLive by tasks.registering(Test::class) {
+    group = "verification"
+    description = "Records the live run bench arms (network, spends money; -PrunDryRun=true sends nothing)."
+
+    testClassesDirs = jvmTestCompilation.output.classesDirs
+    classpath = jvmTestCompilation.output.allOutputs + jvmTestCompilation.runtimeDependencyFiles
+    useJUnitPlatform()
+
+    filter {
+        includeTestsMatching("link.socket.ampere.eval.run.RunBenchLiveTest")
+    }
+
+    systemProperty(
+        "ampere.eval.runDir",
+        layout.projectDirectory.dir("src/jvmTest/resources/run").asFile.absolutePath,
+    )
+    listOf(
+        "runDryRun" to "ampere.eval.run.dryRun",
+        "runArms" to "ampere.eval.run.arms",
+        "runCases" to "ampere.eval.run.cases",
+        "runRepeats" to "ampere.eval.run.repeats",
     ).forEach { (gradleProperty, systemPropertyName) ->
         providers.gradleProperty(gradleProperty).orNull?.let { systemProperty(systemPropertyName, it) }
     }
