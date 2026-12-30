@@ -96,7 +96,8 @@ that loop, moved into Ampere, so the consumer can delete its copy.
    (`hosted-run`) rather than the seat's id, since several seats may have performed the
    run's steps and each step's own row names its executor (AMPR-443, F17) — plus —
    for a `Succeeded` run only — `KnowledgeExtractor.extractDefault` per seat that
-   executed a step. `LearnPolicy.ModelBacked` adds `OutcomeEvaluator` for the host seat,
+   executed a step, holding the plan's `lesson` (what worked) and not its tally
+   (AMPR-531). `LearnPolicy.ModelBacked` adds `OutcomeEvaluator` for the host seat,
    is opt-in because it bills, and is Knowledge too, so it also runs only for
    `Succeeded` (invariant 17); when its call fails, a timeout included, it stores nothing
    and the run ends as it would have (AMPR-560). Under `LearnCadence.EveryCycle`, or `WhenLesson(keepAbove)`

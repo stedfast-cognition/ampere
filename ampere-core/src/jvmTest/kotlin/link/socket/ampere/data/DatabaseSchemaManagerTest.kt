@@ -15,6 +15,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import link.socket.ampere.agents.domain.knowledge.KnowledgeRepositoryImpl
 import link.socket.ampere.agents.domain.outcome.OutcomeMemoryRepositoryImpl
 import link.socket.ampere.data.DatabaseSchemaManager.SchemaState
 import link.socket.ampere.db.Database
@@ -165,10 +166,11 @@ class DatabaseSchemaManagerTest {
         fileDriver(path).use { driver ->
             DatabaseSchemaManager.ensure(driver).getOrThrow()
             driver.execute(null, "DROP TABLE GoalStore", 0)
-            // 12.sqm to 15.sqm run too, from 11. 12.sqm to 14.sqm only CREATE ... IF NOT EXISTS;
-            // take back what 15.sqm adds so its ADD COLUMN has nothing to collide with — the same
-            // reason this is stamped 11 and not 10.
+            // 12.sqm to 17.sqm run too, from 11. 12.sqm to 14.sqm and 16.sqm only CREATE ... IF NOT
+            // EXISTS; take back what 15.sqm and 17.sqm add so their ADD COLUMNs have nothing to
+            // collide with — the same reason this is stamped 11 and not 10.
             dropActorColumn(driver)
+            dropLessonColumns(driver)
             driver.execute(
                 null,
                 "INSERT INTO RelationshipStore VALUES ('wi-1', 'run-1/goal-0', 'Mirrors', 'evt-1', 1000)",
@@ -204,6 +206,7 @@ class DatabaseSchemaManagerTest {
         fileDriver(path).use { driver ->
             DatabaseSchemaManager.ensure(driver).getOrThrow()
             dropActorColumn(driver)
+            dropLessonColumns(driver)
             driver.execute(
                 null,
                 """
@@ -241,6 +244,37 @@ class DatabaseSchemaManagerTest {
             assertEquals("agent-A", byActor.single().actorId)
             val arcRow = runBlocking { repository.getOutcomesByExecutor("arc:demo", limit = 20) }.getOrThrow()
             assertNull(arcRow.single().actorId)
+        }
+    }
+
+    @Test
+    fun `a lesson stored before the note columns keeps its text and reads as having no notes`() {
+        val path = tempDir / "pre-lesson-notes.db"
+        val oldLearnings = "Reasoning: because\n\nActionable Advice: check first\n\nEvidence Count: 2\n"
+        fileDriver(path).use { driver ->
+            DatabaseSchemaManager.ensure(driver).getOrThrow()
+            dropLessonColumns(driver)
+            driver.execute(
+                null,
+                """
+                INSERT INTO KnowledgeStore (id, knowledge_type, approach, learnings, timestamp, outcome_id)
+                VALUES ('k-old', 'FROM_OUTCOME', 'Checking first avoids rework', '$oldLearnings', 1000, 'o-1')
+                """.trimIndent(),
+                0,
+            )
+            DatabaseSchemaManager.writeUserVersion(driver, LESSON_NOTES_MIGRATION)
+        }
+
+        fileDriver(path).use { driver ->
+            assertEquals(
+                SchemaState.Migrated(from = LESSON_NOTES_MIGRATION, to = schemaVersion),
+                DatabaseSchemaManager.ensure(driver).getOrThrow(),
+            )
+            val repository = KnowledgeRepositoryImpl(Database(driver))
+            val old = runBlocking { repository.getKnowledgeById("k-old") }.getOrThrow()!!
+            assertEquals("Checking first avoids rework", old.approach)
+            assertEquals(oldLearnings, old.learnings, "a stored lesson is never rewritten")
+            assertNull(old.notes)
         }
     }
 
@@ -537,6 +571,13 @@ class DatabaseSchemaManagerTest {
         driver.execute(null, "ALTER TABLE OutcomeMemoryStore DROP COLUMN actor_id", 0)
     }
 
+    /** Takes `KnowledgeStore` back to before 17.sqm (AMPR-531). */
+    private fun dropLessonColumns(driver: SqlDriver) {
+        listOf("lesson_reasoning", "lesson_advice", "lesson_evidence_count").forEach { column ->
+            driver.execute(null, "ALTER TABLE KnowledgeStore DROP COLUMN $column", 0)
+        }
+    }
+
     private fun tableExists(driver: SqlDriver, table: String): Boolean =
         query(driver, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '$table'") { true }
             .isNotEmpty()
@@ -583,6 +624,9 @@ class DatabaseSchemaManagerTest {
 
         /** `15.sqm`: a database below this version gains the outcome actor column (AMPR-443). */
         const val ACTOR_MIGRATION = 15L
+
+        /** `17.sqm`: a database below this version gains the lesson note columns (AMPR-531). */
+        const val LESSON_NOTES_MIGRATION = 17L
 
         /** 1.sqm as first shipped (AMPR-152), before AMPR-333 rewrote it to rebuild KnowledgeStore. */
         val ORIGINAL_1_SQM = listOf(

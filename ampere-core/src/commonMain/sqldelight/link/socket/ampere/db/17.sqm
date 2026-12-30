@@ -1,0 +1,13 @@
+-- AMPR-531: a lesson's notes in columns of their own. `learnings` held the reasoning, the advice and
+-- the evidence count as labelled prose, and the sentence they were about sat in `approach`.
+--
+-- ADD COLUMN appends, and KnowledgeStore.sq declares the three last (see 10.sqm: every read is a
+-- SELECT * mapped by position).
+--
+-- No backfill: a stored lesson is never rewritten. NULL in `lesson_evidence_count` is what says a
+-- row is in the older shape, or was written by something that keeps no notes.
+--
+-- This ticket owns 17.sqm and only 17.sqm; 16.sqm is the observation pruning marker (AMPR-465).
+ALTER TABLE KnowledgeStore ADD COLUMN lesson_reasoning TEXT;
+ALTER TABLE KnowledgeStore ADD COLUMN lesson_advice TEXT;
+ALTER TABLE KnowledgeStore ADD COLUMN lesson_evidence_count INTEGER;

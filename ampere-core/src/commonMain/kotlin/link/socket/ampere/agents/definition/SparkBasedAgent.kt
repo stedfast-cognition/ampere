@@ -594,12 +594,17 @@ open class SparkBasedAgent<S : AgentState>(
      * The message carries the step's origin with it (AMPR-453), so the walk in
      * [AutonomousAgent.executePlan] — which only ever holds this outcome — labels the step's
      * text the way the step itself was labelled.
+     *
+     * The one-step plan's `lesson` is dropped (AMPR-531): it is about this step alone, and LEARN
+     * would read it as being about the whole plan the walk goes on to finish.
      */
     private fun Outcome.reportingStep(stepOutcome: StepOutcome?): Outcome {
         val report = stepOutcome?.detailText()?.takeIf { it.isNotBlank() } ?: return this
         return when (this) {
-            is ExecutionOutcome.NoChanges.Success -> copy(message = report, origin = stepOutcome.origin)
-            is ExecutionOutcome.NoChanges.Failure -> copy(message = report, origin = stepOutcome.origin)
+            is ExecutionOutcome.NoChanges.Success ->
+                copy(message = report, origin = stepOutcome.origin, lesson = null)
+            is ExecutionOutcome.NoChanges.Failure ->
+                copy(message = report, origin = stepOutcome.origin, lesson = null)
             else -> this
         }
     }

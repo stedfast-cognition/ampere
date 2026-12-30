@@ -2,6 +2,7 @@ package link.socket.ampere.agents.domain.reasoning
 
 import kotlinx.datetime.Clock
 import link.socket.ampere.agents.domain.knowledge.Knowledge
+import link.socket.ampere.agents.domain.knowledge.LessonNotes
 import link.socket.ampere.agents.domain.outcome.ExecutionOutcome
 import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.task.Task
@@ -72,7 +73,8 @@ object KnowledgeExtractor {
         plan: Plan,
         agentRole: String = "Agent",
     ): Knowledge.FromOutcome {
-        return extract(outcome, task, plan) {
+        val lesson = outcome.planLesson
+        val knowledge = extract(outcome, task, plan) {
             approach {
                 prefix("$agentRole Task")
                 taskType(task)
@@ -82,8 +84,18 @@ object KnowledgeExtractor {
                 fromOutcome(outcome)
             }
         }
+        // One run is one piece of evidence.
+        return if (lesson == null) knowledge else knowledge.copy(notes = LessonNotes(evidenceCount = 1))
     }
 }
+
+/** The sentence a plan's fold taught, or null for an outcome that is not a plan's fold (AMPR-531). */
+private val Outcome.planLesson: String?
+    get() = when (this) {
+        is ExecutionOutcome.NoChanges.Success -> lesson
+        is ExecutionOutcome.NoChanges.Failure -> lesson
+        else -> null
+    }
 
 /**
  * Builder for constructing Knowledge.FromOutcome entries.
@@ -264,9 +276,14 @@ class LearningsBuilder(private val outcome: Outcome) {
     /**
      * Auto-extract learnings from any ExecutionOutcome type.
      *
-     * This handles all known outcome types with sensible defaults.
+     * This handles all known outcome types with sensible defaults. A plan's fold gives its
+     * lesson and nothing else: its message is a tally, which teaches nothing (AMPR-531).
      */
     fun fromOutcome(outcome: Outcome) {
+        outcome.planLesson?.let { lesson ->
+            line(lesson)
+            return
+        }
         when (outcome) {
             is ExecutionOutcome.CodeChanged.Success -> {
                 success("Code changes succeeded")

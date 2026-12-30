@@ -42,6 +42,7 @@ class StubKnowledgeService : KnowledgeService {
                 timestamp = Clock.System.now(),
                 confidence = confidence?.probability,
                 sensitivity = sensitivity,
+                notes = (knowledge as? Knowledge.FromOutcome)?.notes,
             ),
         )
     }

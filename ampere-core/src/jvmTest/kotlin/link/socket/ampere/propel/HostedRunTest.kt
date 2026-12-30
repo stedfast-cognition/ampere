@@ -180,6 +180,10 @@ class HostedRunTest {
                 stored.all { it.runId == run.runId },
                 "and stores it under the run, not under a task id",
             )
+            assertTrue(
+                stored.all { it.learnings.orEmpty().startsWith("This worked: ") },
+                "and stores what worked, not the plan's tally; got ${stored.map { it.learnings }}",
+            )
             val outcomes = store.outcomes.getOutcomesByTicket(run.runId).getOrThrow()
             assertEquals(1, outcomes.size, "one recordOutcome for the run, keyed by the run id")
             assertEquals(HOST_ID, outcomes.single().actorId, "decided by the host seat")

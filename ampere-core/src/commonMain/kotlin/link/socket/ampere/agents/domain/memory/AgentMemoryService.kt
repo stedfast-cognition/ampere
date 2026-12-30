@@ -377,6 +377,7 @@ class AgentMemoryService(
                 approach = entry.approach,
                 learnings = entry.learnings,
                 timestamp = entry.timestamp,
+                notes = entry.notes,
             )
             KnowledgeType.FROM_PERCEPTION -> Knowledge.FromPerception(
                 perceptionId = entry.perceptionId!!,

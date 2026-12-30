@@ -105,6 +105,10 @@ fun SqlDriver.searchKnowledgeByText(query: String, limit: Long, viewer: String? 
                             confidence = cursor.getDouble(14),
                             sensitivity = cursor.getString(15)!!,
                             created_by_event = cursor.getString(16),
+                            // 17.sqm appends these, so they are last on a migrated table too.
+                            lesson_reasoning = cursor.getString(17),
+                            lesson_advice = cursor.getString(18),
+                            lesson_evidence_count = cursor.getLong(19),
                         ),
                     )
                 }

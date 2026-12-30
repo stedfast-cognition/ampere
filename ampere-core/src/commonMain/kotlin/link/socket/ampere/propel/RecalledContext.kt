@@ -7,6 +7,7 @@ import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.MemoryEvent
 import link.socket.ampere.agents.domain.event.RetrievedKnowledgeSummary
 import link.socket.ampere.agents.domain.knowledge.KnowledgeType
+import link.socket.ampere.agents.domain.knowledge.learningsWithAdvice
 import link.socket.ampere.agents.domain.memory.KnowledgeWithScore
 import link.socket.ampere.agents.domain.memory.MemoryContext
 import link.socket.ampere.agents.domain.memory.retrievedSummaries
@@ -144,7 +145,7 @@ private data class RecalledLine(val title: String, val text: String, val score: 
 
 private fun KnowledgeWithScore.asLine(): RecalledLine = RecalledLine(
     title = knowledge.approach,
-    text = knowledge.learnings,
+    text = knowledge.learningsWithAdvice,
     score = relevanceScore,
 )
 

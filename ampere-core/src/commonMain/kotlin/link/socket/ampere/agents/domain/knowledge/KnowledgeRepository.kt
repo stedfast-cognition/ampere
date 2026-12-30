@@ -300,4 +300,14 @@ data class KnowledgeEntry(
      * about (AMPR-439).
      */
     val runId: RunId? = null,
+
+    /**
+     * The notes behind [learnings], when the row keeps them in columns of their own (AMPR-531).
+     *
+     * This is how a reader tells the two shapes apart. Non-null: [learnings] is the lesson, one
+     * sentence to show as it is. Null: the row predates the columns or its writer keeps no notes,
+     * and an evaluator's lesson from then has its sentence in [approach] and labelled notes
+     * ("Reasoning: …") in [learnings]. Stored rows are never rewritten.
+     */
+    val notes: LessonNotes? = null,
 )

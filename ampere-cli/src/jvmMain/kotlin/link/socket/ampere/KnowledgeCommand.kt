@@ -254,6 +254,12 @@ private fun printKnowledgeEntry(
 
         terminal.println(bold("Learnings:"))
         terminal.println(entry.learnings)
+        entry.notes?.let { notes ->
+            terminal.println()
+            notes.reasoning?.let { terminal.println("${bold("Reasoning:")} $it") }
+            notes.advice?.let { terminal.println("${bold("Advice:")} $it") }
+            terminal.println("${bold("Evidence:")} ${notes.evidenceCount}")
+        }
 
         if (entry.tags.isNotEmpty()) {
             terminal.println()

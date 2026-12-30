@@ -835,6 +835,9 @@ class ArcTraceProjectionTest {
             confidence = null,
             sensitivity = "PUBLIC",
             created_by_event = "knowledge-stored",
+            lesson_reasoning = null,
+            lesson_advice = null,
+            lesson_evidence_count = null,
         )
         database.knowledgeStoreQueries.insertKnowledgeTag("knowledge-1", "trace")
 

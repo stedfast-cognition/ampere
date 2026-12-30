@@ -1,6 +1,7 @@
 package link.socket.ampere.agents.execution
 
 import kotlinx.serialization.json.JsonObject
+import link.socket.ampere.agents.domain.knowledge.learningsWithAdvice
 import link.socket.ampere.agents.domain.reasoning.LLMResponseParser
 import link.socket.ampere.agents.execution.request.ExecutionRequest
 import link.socket.ampere.agents.execution.tools.Tool
@@ -144,7 +145,7 @@ class SchemaParameterStrategy(
         request.context.knowledgeFromPastMemory
             .take(MAX_RECALLED_ENTRIES)
             .map { knowledge ->
-                listOf(knowledge.approach, knowledge.learnings)
+                listOf(knowledge.approach, knowledge.learningsWithAdvice)
                     .filter { it.isNotBlank() }
                     .joinToString(" — ")
             }

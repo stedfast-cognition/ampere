@@ -129,6 +129,9 @@ class FtsSchemaTest {
             confidence = null,
             sensitivity = "PUBLIC",
             created_by_event = null,
+            lesson_reasoning = null,
+            lesson_advice = null,
+            lesson_evidence_count = null,
         )
     }
 

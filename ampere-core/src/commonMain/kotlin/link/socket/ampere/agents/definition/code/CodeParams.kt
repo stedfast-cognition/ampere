@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import link.socket.ampere.agents.domain.knowledge.learningsWithAdvice
 import link.socket.ampere.agents.domain.outcome.Outcome
 import link.socket.ampere.agents.domain.reasoning.Idea
 import link.socket.ampere.agents.domain.state.AgentState
@@ -360,7 +361,7 @@ object CodePrompts {
             append(
                 recalledBlock(
                     pastMemory.knowledgeFromOutcomes.takeLast(3).map { knowledge ->
-                        "Approach: ${knowledge.approach}\nLearnings: ${knowledge.learnings}"
+                        "Approach: ${knowledge.approach}\nLearnings: ${knowledge.learningsWithAdvice}"
                     },
                 ),
             )
