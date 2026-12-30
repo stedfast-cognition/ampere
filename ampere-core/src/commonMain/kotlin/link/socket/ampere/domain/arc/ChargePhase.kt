@@ -26,6 +26,7 @@ import link.socket.ampere.agents.events.utils.ConsoleEventLogger
 import link.socket.ampere.agents.events.utils.EventLogger
 import link.socket.ampere.agents.events.utils.generateUUID
 import link.socket.ampere.agents.execution.executor.Executor
+import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.goal.GoalBranch
 import link.socket.ampere.llm.UpstreamLlmClient
 import link.socket.ampere.llm.decide.UpstreamDecisionClient
@@ -102,6 +103,8 @@ data class GoalNode(
  *   with `injectPhaseSparks = false` each agent's prompts are byte-for-byte what they are with
  *   phases off. A caller that passes a configuration of its own gets exactly that one, phase
  *   switches included. `AMPERE_PHASE_SPARKS=true` still forces guidance on, as it does everywhere.
+ * @param aiConfiguration The model every agent this run spawns calls (AMPR-551), unless a relay
+ *   routes the call elsewhere. Null leaves them on the library's default configuration.
  */
 class ChargePhase(
     private val arcConfig: ArcConfig,
@@ -137,6 +140,7 @@ class ChargePhase(
     private val cognitiveConfig: CognitiveConfig = CognitiveConfig(
         phaseSparks = PhaseSparkConfig(enabled = true, injectPhaseSparks = false),
     ),
+    private val aiConfiguration: AIConfiguration? = null,
 ) {
     suspend fun execute(userGoal: String): ChargeResult {
         require(userGoal.isNotBlank()) { "ChargePhase requires a non-empty user goal." }
@@ -166,6 +170,7 @@ class ChargePhase(
                 createEventApi = eventApiFactory,
                 knowledgeRepository = knowledgeRepository,
                 outcomeRepository = outcomeRepository,
+                defaultAiConfiguration = aiConfiguration,
                 cognitiveConfig = cognitiveConfig,
             ),
         ).spawn(arcConfig, projectContext)

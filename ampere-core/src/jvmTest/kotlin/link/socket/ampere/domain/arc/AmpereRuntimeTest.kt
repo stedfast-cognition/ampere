@@ -1,5 +1,8 @@
 package link.socket.ampere.domain.arc
 
+import com.aallam.openai.api.chat.ChatCompletion
+import com.aallam.openai.api.chat.ChatCompletionRequest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -13,6 +16,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -29,6 +33,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import link.socket.ampere.agents.definition.SparkBasedAgent
+import link.socket.ampere.agents.domain.routing.CognitiveRelay
+import link.socket.ampere.agents.domain.routing.CognitiveRelayImpl
+import link.socket.ampere.agents.domain.routing.RelayConfig
+import link.socket.ampere.domain.ai.configuration.AIConfiguration
+import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
+import link.socket.ampere.domain.ai.model.AIModel_Claude
+import link.socket.ampere.domain.ai.provider.AIProvider_Anthropic
+import link.socket.ampere.llm.UpstreamLlmClient
 import link.socket.ampere.llm.UpstreamRefusal
 import link.socket.ampere.llm.UpstreamRefusedException
 import link.socket.ampere.propel.CountingUpstreamLlmClient
@@ -183,6 +195,65 @@ class AmpereRuntimeTest {
                 assertIs<SparkBasedAgent<*>>(agent).canExecuteTools,
                 "a run's agents must be able to dispatch a tool; ${agent.id} cannot",
             )
+        }
+    }
+
+    /**
+     * AMPR-551: [AmpereRuntime.create] had no parameter for a transport or a model, so a run built
+     * through it could call neither.
+     */
+    @Test
+    fun `create hands the spawned agents the transport and the model it is given`() = runTest {
+        val configured = AIConfiguration_Default(
+            provider = AIProvider_Anthropic,
+            model = AIModel_Claude.Opus_4_8,
+        )
+        val client = ConfigurationRecordingClient()
+
+        val outcome = createdRuntime(backgroundScope, client, configured).execute("Implement user login")
+
+        assertIs<ArcOutcome.Completed>(outcome)
+        assertTrue(client.configurations.isNotEmpty(), "the run's agent must reach the transport")
+        client.configurations.forEach { received ->
+            assertSame(configured, received, "every call must arrive with the configuration passed in")
+        }
+    }
+
+    @Test
+    fun `create routes the spawned agents' calls through the relay it is given`() = runTest {
+        val routed = AIConfiguration_Default(
+            provider = AIProvider_Anthropic,
+            model = AIModel_Claude.Opus_4_8,
+        )
+        val client = ConfigurationRecordingClient()
+
+        createdRuntime(
+            agentScope = backgroundScope,
+            client = client,
+            aiConfiguration = AIConfiguration_Default(
+                provider = AIProvider_Anthropic,
+                model = AIModel_Claude.Sonnet_5,
+            ),
+            relay = CognitiveRelayImpl(RelayConfig(defaultConfiguration = routed)),
+        ).execute("Implement user login")
+
+        assertTrue(client.configurations.isNotEmpty(), "the run's agent must reach the transport")
+        client.configurations.forEach { received -> assertSame(routed, received) }
+    }
+
+    /** A transport is opted into, never defaulted (AMPR-236), so `create` alone still plans nothing. */
+    @Test
+    fun `create given no transport still plans nothing`() = runTest {
+        val outcome = assertIs<ArcOutcome.Completed>(
+            createdRuntime(backgroundScope).execute("Implement user login"),
+        )
+
+        assertFalse(outcome.success)
+        assertEquals(TerminationReason.MAX_TICKS_REACHED, outcome.flowResult.terminationReason)
+        assertEquals(0, outcome.pulseResult.evaluationReport.goalsCompleted)
+        outcome.chargeResult.agents.forEach { agent ->
+            val plan = assertIs<SparkBasedAgent<*>>(agent).getCurrentState().getCurrentMemory().plan
+            assertTrue(plan.tasks.isEmpty(), "no transport means no plan, got $plan")
         }
     }
 
@@ -808,6 +879,37 @@ class AmpereRuntimeTest {
         maxFlowTicks = Int.MAX_VALUE,
         completionManifestSink = sink,
     )
+
+    /** A one-role, one-tick runtime built through the shipped entry point. */
+    private fun createdRuntime(
+        agentScope: CoroutineScope,
+        client: UpstreamLlmClient? = null,
+        aiConfiguration: AIConfiguration? = null,
+        relay: CognitiveRelay? = null,
+    ): AmpereRuntime = AmpereRuntime.create(
+        arcConfig = ArcConfig(name = "created-arc", agents = listOf(ArcAgentConfig(role = "code"))),
+        projectDirPath = arcProjectDir("runtime-created").toString(),
+        agentScope = agentScope,
+        maxFlowTicks = 1,
+        upstreamLlmClient = client,
+        cognitiveRelay = relay,
+        aiConfiguration = aiConfiguration,
+    )
+
+    /** Keeps the configuration each call arrived with. What it answers is not what is under test. */
+    private class ConfigurationRecordingClient(
+        private val delegate: UpstreamLlmClient = CountingUpstreamLlmClient { "Nothing to do." },
+    ) : UpstreamLlmClient {
+        val configurations = CopyOnWriteArrayList<AIConfiguration>()
+
+        override suspend fun call(
+            request: ChatCompletionRequest,
+            configuration: AIConfiguration,
+        ): ChatCompletion {
+            configurations += configuration
+            return delegate.call(request, configuration)
+        }
+    }
 
     /** Wait until Flow has completed a tick, so a cancel after this is genuinely mid-Flow. */
     private suspend fun awaitFlowUnderway(runtime: AmpereRuntime) {

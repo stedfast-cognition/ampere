@@ -9,7 +9,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/domain/arc/ChargePhase.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/agents/definition/project/ProjectState.kt
 related: [SubjectRegistry, DomainCanon, PropelLoop, EventSerialBus, CognitionTrace]
-last_verified: 2026-10-19
+last_verified: 2026-12-29
 ---
 
 # Goal Branch

@@ -29,6 +29,7 @@ import link.socket.ampere.agents.events.utils.generateUUID
 import link.socket.ampere.agents.execution.executor.Executor
 import link.socket.ampere.agents.execution.executor.ExecutorId
 import link.socket.ampere.agents.execution.executor.FunctionExecutor
+import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.goal.GoalBranch
 import link.socket.ampere.llm.UpstreamLlmClient
 import link.socket.ampere.llm.UpstreamRefusal
@@ -183,6 +184,14 @@ class AmpereRuntime(
      * Null keeps the tree in memory only, which is what a runtime built without a database gets.
      */
     private val goalBranch: GoalBranch? = null,
+    /**
+     * The model the agents a run spawns call (AMPR-551), unless [cognitiveRelay] routes the call
+     * elsewhere. It says which model, never how to reach it: without an [upstreamLlmClient] every
+     * call still fails before it is sent.
+     *
+     * Null leaves the agents on the library's default configuration.
+     */
+    private val aiConfiguration: AIConfiguration? = null,
 ) {
     init {
         // Declared-but-unimplemented policies fail here, at construction, rather than on the
@@ -559,6 +568,7 @@ class AmpereRuntime(
         clock = clock,
         goalBranch = goalBranch,
         logger = goalBranchLogger,
+        aiConfiguration = aiConfiguration,
     )
 
     private suspend fun executeFlow(chargeResult: ChargeResult, runId: ArcRunId): FlowResult {
@@ -746,6 +756,15 @@ class AmpereRuntime(
          *   shipped entry point, and a run whose agents cannot dispatch a tool is a run that
          *   cannot change anything: before AMPR-405 it left this null, so every tool step of
          *   every Arc run failed as "Tool execution engine not configured".
+         * @param upstreamLlmClient The transport the spawned agents call a model through (AMPR-551).
+         *   Null, the default, leaves them without one, so every plan is blank: a transport is
+         *   opted into, never defaulted (AMPR-236). Pass
+         *   [BundledUpstreamLlmClient][link.socket.ampere.llm.BundledUpstreamLlmClient] to call
+         *   the provider directly.
+         * @param cognitiveRelay Routes the spawned agents' calls; null keeps each on its configured
+         *   model
+         * @param aiConfiguration The model the spawned agents call; see the constructor parameter of
+         *   the same name
          * @return AmpereRuntime configured with the specified Arc
          */
         fun create(
@@ -760,19 +779,25 @@ class AmpereRuntime(
             outcomeRepository: OutcomeMemoryRepository? = null,
             executor: Executor? = FunctionExecutor.create(),
             goalBranch: GoalBranch? = null,
+            upstreamLlmClient: UpstreamLlmClient? = null,
+            cognitiveRelay: CognitiveRelay? = null,
+            aiConfiguration: AIConfiguration? = null,
         ): AmpereRuntime {
             return AmpereRuntime(
                 arcConfig = arcConfig,
                 projectDir = projectDirPath.toPath(),
                 agentScope = agentScope,
                 maxFlowTicks = maxFlowTicks,
+                cognitiveRelay = cognitiveRelay,
                 executor = executor,
+                upstreamLlmClient = upstreamLlmClient,
                 eventApiFactory = eventApiFactory,
                 knowledgeRepository = knowledgeRepository,
                 clock = clock,
                 completionManifestSink = completionManifestSink,
                 outcomeRepository = outcomeRepository,
                 goalBranch = goalBranch,
+                aiConfiguration = aiConfiguration,
             )
         }
 
