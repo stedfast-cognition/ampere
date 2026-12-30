@@ -138,6 +138,18 @@ class PerceptionPromptTest {
         assertContains(assertNotNull(capture.prompt), "Host sees task: Reconcile the ready queue")
     }
 
+    @Test
+    fun `the prompt bounds the length of an insight`() = runTest {
+        val capture = PromptCapture()
+
+        reasoningWith(capture).evaluatePerception(stateWithTask("Ship the perception fix").toPerception())
+
+        assertContains(
+            assertNotNull(capture.prompt),
+            "Write `observation` and `implication` as one short sentence each, 20 words at most.",
+        )
+    }
+
     // ========================================================================
     // Fixtures
     // ========================================================================

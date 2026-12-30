@@ -192,15 +192,17 @@ class PlanGenerator(
                     workflowId = runId ?: task.id,
                 ),
             )
-            parsePlanFromResponse(
-                jsonResponse = jsonResponse.rawJson,
-                originalTask = task,
-                taskFactory = taskFactory,
-                availableTools = availableTools,
-                seats = seats,
-                priorResults = priorResults,
-                cycle = cycle,
-            )
+            jsonResponse.parseOrCutOff(maxTokens) { rawJson ->
+                parsePlanFromResponse(
+                    jsonResponse = rawJson,
+                    originalTask = task,
+                    taskFactory = taskFactory,
+                    availableTools = availableTools,
+                    seats = seats,
+                    priorResults = priorResults,
+                    cycle = cycle,
+                )
+            }
         } catch (e: MissingUpstreamLlmClientException) {
             // No transport means no model was reached at all, so there is nothing to degrade
             // to: `createFallbackPlan`'s step nominates no tool, which the executor treats as
@@ -211,6 +213,9 @@ class PlanGenerator(
             // call carrying this exception's name as its `errorType`.
             logger.w(e) { "[PLAN] No upstream transport configured; planning nothing" }
             Plan.blank
+        } catch (e: ReplyCutOffException) {
+            logger.w { "[PLAN] Using the fallback plan: ${e.message}" }
+            createFallbackPlan(task, taskFactory, "Plan generation failed: ${e.message}", cycle, refusal = null)
         } catch (e: Exception) {
             val refusal = e.upstreamRefusal()
             if (refusal != null && !refusal.retryCanHelp) {

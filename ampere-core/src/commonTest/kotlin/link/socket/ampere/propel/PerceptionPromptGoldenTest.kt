@@ -176,6 +176,7 @@ class PerceptionPromptGoldenTest {
 
             Generate 1-3 specific, actionable insights about this situation.
             Each insight should identify something important and suggest why it matters.
+            Write `observation` and `implication` as one short sentence each, 20 words at most.
 
             Format your response as a JSON array of insight objects:
             [
@@ -228,6 +229,7 @@ class PerceptionPromptGoldenTest {
 
             Generate 1-3 specific, actionable insights about this situation.
             Each insight should identify something important and suggest why it matters.
+            Write `observation` and `implication` as one short sentence each, 20 words at most.
 
             Format your response as a JSON array of insight objects:
             [

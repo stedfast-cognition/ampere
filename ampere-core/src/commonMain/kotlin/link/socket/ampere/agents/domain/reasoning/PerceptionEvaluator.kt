@@ -1,5 +1,6 @@
 package link.socket.ampere.agents.domain.reasoning
 
+import co.touchlab.kermit.Logger
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import link.socket.ampere.agents.config.OutputBudgets
@@ -12,6 +13,7 @@ import link.socket.ampere.agents.domain.state.AgentState
 import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.domain.task.planStepDescription
 import link.socket.ampere.agents.execution.tools.Tool
+import link.socket.ampere.util.logWith
 
 /**
  * Evaluates an agent's perception and generates actionable insights.
@@ -44,6 +46,8 @@ class PerceptionEvaluator(
     private val llmService: AgentLLMService,
     private val maxTokens: Int = OutputBudgets.DEFAULT_PERCEIVE,
 ) {
+
+    private val logger: Logger = logWith("PerceptionEvaluator")
 
     /**
      * Evaluates a perception and generates insights as an Idea.
@@ -88,7 +92,10 @@ class PerceptionEvaluator(
                     workflowId = runId ?: perception.id,
                 ),
             )
-            parseInsightsIntoIdea(jsonResponse.rawJson, agentRole)
+            jsonResponse.parseOrCutOff(maxTokens) { rawJson -> parseInsightsIntoIdea(rawJson, agentRole) }
+        } catch (e: ReplyCutOffException) {
+            logger.w { "[PERCEIVE] Using the fallback idea: ${e.message}" }
+            createFallbackIdea(agentRole, "Evaluation failed: ${e.message}")
         } catch (e: Exception) {
             createFallbackIdea(agentRole, "Evaluation failed: ${e.message}")
         }
@@ -144,6 +151,9 @@ class PerceptionEvaluator(
 
         appendLine("Generate 1-3 specific, actionable insights about this situation.")
         appendLine("Each insight should identify something important and suggest why it matters.")
+        // The reply has to fit the call's output cap: unbounded, three insights ran past the
+        // default 500 tokens and none could be read (AMPR-564).
+        appendLine("Write `observation` and `implication` as one short sentence each, 20 words at most.")
         appendLine()
         appendLine("Format your response as a JSON array of insight objects:")
         appendLine(
