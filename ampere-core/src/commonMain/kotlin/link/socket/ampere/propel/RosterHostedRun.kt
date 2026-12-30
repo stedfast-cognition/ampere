@@ -207,6 +207,7 @@ internal class RosterHostedRun(
     private val goalBranch: GoalBranch? = null,
     private val field: FieldService? = null,
     private val workspace: ExecutionWorkspace? = null,
+    private val lineage: DelegationLineage = DelegationLineage.Root,
 ) : HostedRun {
 
     /** The seat that plans. Validated to exist before the run was constructed. */
@@ -305,7 +306,7 @@ internal class RosterHostedRun(
     private var closed: Boolean = false
 
     @Volatile
-    private var shownExternal: Boolean = false
+    private var shownExternal: Boolean = lineage.readExternalContent
 
     /**
      * Where the first EXECUTE of a resumed run picks up the held cycle (AMPR-431): the
@@ -1679,11 +1680,32 @@ internal class RosterHostedRun(
      * (AMPR-512, AMPR-544). Null when the run set no run-wide quota, which is the default
      * and reads nothing.
      */
-    private val quotaCheck: Breaker? = if (quotaRules.isEmpty()) {
-        null
-    } else {
+    private val quotaCheck: Breaker? = if (quotaRules.isEmpty()) null else recordReader()
+
+    /** A Breaker that reads this run's spend and is asked about no tool. */
+    private fun recordReader(): Breaker =
         Breaker(userGrants = { UserGrants() }, eventApi = host.door, actorId = host.id, runId = runId)
-    }
+
+    /**
+     * What a delegate tool needs to know to open a child from [step] (AMPR-550). It reads nothing
+     * until such a tool asks, so a run without one pays nothing for it.
+     */
+    private fun delegationScope(seat: HostedSeat, step: Task): DelegationScope = DelegationScope(
+        runId = runId,
+        seat = seat.role,
+        door = seat.door,
+        lineage = lineage,
+        agentIds = seats.values.mapTo(mutableSetOf()) { it.id },
+        readExternalContent = { shownExternal },
+        quotasLeft = {
+            if (policy.quotas == RunQuotas.None) {
+                QuotasLeft()
+            } else {
+                val inFlight = admissions?.besides(step.id).orEmpty() + step.id
+                recordReader().quotasLeft(policy.quotas, seat.role, inFlight)
+            }
+        },
+    )
 
     /**
      * The turn each step takes to be admitted, for a run whose steps can overlap (AMPR-549):
@@ -1804,7 +1826,7 @@ internal class RosterHostedRun(
         val argumentGate = StepArgumentGate.forStep(step, stepGate)
         val result = try {
             seat.phases.withPhase(CognitivePhase.EXECUTE, runId, cyclesUsed) {
-                withContext(argumentGate ?: EmptyCoroutineContext) {
+                withContext((argumentGate ?: EmptyCoroutineContext) + delegationScope(seat, step)) {
                     dispatchPlanStep(
                         agent = seat.agent,
                         step = step,

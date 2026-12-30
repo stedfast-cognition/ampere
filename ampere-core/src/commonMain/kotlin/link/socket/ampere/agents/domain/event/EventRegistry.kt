@@ -183,6 +183,10 @@ object EventRegistry {
         CommitmentEvent.Undertaken.EVENT_TYPE,
         CommitmentEvent.Released.EVENT_TYPE,
 
+        // DelegationEvent types (a hosted run's seat briefing a run of its own, AMPR-550)
+        DelegationEvent.Delegated.EVENT_TYPE,
+        DelegationEvent.Returned.EVENT_TYPE,
+
         // LinkEvent types
         LinkEvent.LinkGranted.EVENT_TYPE,
         LinkEvent.LinkRevoked.EVENT_TYPE,

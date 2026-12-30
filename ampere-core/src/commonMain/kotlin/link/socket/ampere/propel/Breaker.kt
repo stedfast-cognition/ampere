@@ -10,6 +10,7 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.toLocalDateTime
 import link.socket.ampere.agents.definition.AgentId
 import link.socket.ampere.agents.domain.RunId
+import link.socket.ampere.agents.domain.event.DelegationEvent
 import link.socket.ampere.agents.domain.event.PermissionDeniedReason
 import link.socket.ampere.agents.domain.event.PlanEvent
 import link.socket.ampere.agents.domain.task.TaskId
@@ -32,6 +33,7 @@ import link.socket.ampere.plug.permission.PlugPermission
 import link.socket.ampere.plug.permission.PlugPermissionGate
 import link.socket.ampere.plug.permission.PlugToolCall
 import link.socket.ampere.plug.permission.UserGrants
+import link.socket.ampere.roster.RoleId
 import link.socket.ampere.trace.CallUsage
 import link.socket.ampere.trace.RunUsage
 
@@ -259,6 +261,10 @@ class Breaker(
      *   refuses a [tool] whose executor would not report its spend (AMPR-562).
      * - Time: from the first event's `recorded_at` to [clock]. A run with nothing on the
      *   record yet has spent no time.
+     * - A run that delegated has spent what its children spent, and theirs (AMPR-550): each run
+     *   its `Delegated` events name is read by its own id and its tokens, USD and steps are
+     *   added. A seat's quota adds the children that seat briefed, whole. Time is not added: a
+     *   child runs inside its parent's own elapsed time.
      * - Count: every `PlanStepCompleted`, when the label is [RunQuotas.STEPS], plus every
      *   step of [inFlight] that has none yet (AMPR-549). No other label has anything on the
      *   record to count.
@@ -270,11 +276,12 @@ class Breaker(
         inFlight: Set<TaskId>,
     ): Breach? = when (rule) {
         is Rule.Quota.Tokens -> {
-            val usage = record.usage().spentBy(rule.seat)
+            val usage = record.spentBy(rule.seat)
             val spent = usage.inputTokens + usage.outputTokens
             if (spent >= rule.limit) {
                 Breach(
                     "token quota reached: ${spender(rule.seat)} has spent $spent tokens " +
+                        record.delegatedNote(rule.seat) +
                         "against a limit of ${rule.limit}",
                 )
             } else {
@@ -282,10 +289,11 @@ class Breaker(
             }
         }
         is Rule.Quota.Cost -> {
-            val spent = record.usage().spentBy(rule.seat).estimatedUsd ?: 0.0
+            val spent = record.spentBy(rule.seat).estimatedUsd ?: 0.0
             if (spent >= rule.limitUsd) {
                 Breach(
                     "cost quota reached: ${spender(rule.seat)} has spent $spent USD " +
+                        record.delegatedNote(rule.seat) +
                         "against a limit of ${rule.limitUsd}",
                 )
             } else {
@@ -293,9 +301,7 @@ class Breaker(
             }
         }
         is Rule.Quota.Time -> {
-            val elapsed = record.events().minByOrNull { it.sequence }
-                ?.let { first -> clock.now() - first.recordedAt }
-                ?: Duration.ZERO
+            val elapsed = record.elapsed()
             if (elapsed >= rule.limit) {
                 Breach(
                     "wall-clock quota reached: run '${requireRunId()}' has run for $elapsed " +
@@ -309,12 +315,12 @@ class Breaker(
             require(rule.of == RunQuotas.STEPS) {
                 "a count quota can only count '${RunQuotas.STEPS}'; nothing on a run's record counts '${rule.of}'"
             }
-            val completed = record.events().mapNotNull { (it.event as? PlanEvent.PlanStepCompleted)?.stepId }
-            val executed = completed.size
-            val running = (inFlight - completed.toSet()).size
+            val executed = record.stepsExecuted()
+            val running = record.running(inFlight)
             if (executed + running >= rule.limit) {
                 Breach(
                     "step quota reached: run '${requireRunId()}' has executed $executed steps " +
+                        record.delegatedNote(seat = null) +
                         (if (running > 0) "and has $running running " else "") +
                         "against a limit of ${rule.limit}",
                 )
@@ -337,6 +343,30 @@ class Breaker(
             "token quota cannot be kept: '${performer.performerFor(tool)}' does not report the tokens it " +
                 "spends, and ${spender(rule.seat)} has a limit of ${rule.limit}; " +
                 "HarnessPolicy.allowUnreportedSpend lets it run uncounted",
+        )
+    }
+
+    /**
+     * What is left of [quotas] for a child that [seat] is about to brief (AMPR-550), on the same
+     * read an admission makes. [inFlight] has to hold the delegating step itself, which is on no
+     * record until it ends and which the child's steps come on top of.
+     *
+     * Throws when the record cannot be read.
+     */
+    internal suspend fun quotasLeft(quotas: RunQuotas, seat: RoleId, inFlight: Set<TaskId>): QuotasLeft {
+        val record = RunRecordRead()
+        val own = quotas.seats.firstOrNull { it.role == seat }
+        suspend fun tokensLeft(limit: Long?, of: String?): Long? =
+            limit?.let { it - record.spentBy(of).let { spent -> spent.inputTokens + spent.outputTokens } }
+
+        suspend fun usdLeft(limit: Double?, of: String?): Double? =
+            limit?.let { it - (record.spentBy(of).estimatedUsd ?: 0.0) }
+
+        return QuotasLeft(
+            tokens = least(tokensLeft(quotas.tokens, of = null), tokensLeft(own?.tokens, of = seat.value)),
+            wallClock = quotas.wallClock?.let { it - record.elapsed() },
+            steps = quotas.steps?.let { it - record.stepsExecuted() - record.running(inFlight) },
+            usd = least(usdLeft(quotas.usd, of = null), usdLeft(own?.usd, of = seat.value)),
         )
     }
 
@@ -411,13 +441,60 @@ class Breaker(
     private inner class RunRecordRead {
         private var read: List<StoredEvent>? = null
         private var folded: RunUsage? = null
+        private var delegated: List<ChildSpend>? = null
 
         /** [events] added up, once however many quotas ask. */
         suspend fun usage(): RunUsage = folded ?: RunUsage.of(events()).also { folded = it }
 
-        suspend fun events(): List<StoredEvent> {
-            read?.let { return it }
-            val id = requireRunId()
+        /** What [seat] spent, or the run when it is null, with what it delegated. */
+        suspend fun spentBy(seat: String?): CallUsage =
+            delegatedBy(seat).fold(usage().spentBy(seat)) { sum, child -> sum + child.usage }
+
+        /** The steps that have ended, the children's included. */
+        suspend fun stepsExecuted(): Int = stepsEnded(events()).size + children().sumOf { it.steps }
+
+        /** How many of [inFlight] have not ended. */
+        suspend fun running(inFlight: Set<TaskId>): Int = (inFlight - stepsEnded(events()).toSet()).size
+
+        /** How long the run has gone on. Its children ran inside this, so it is its own alone. */
+        suspend fun elapsed(): Duration = events().minByOrNull { it.sequence }
+            ?.let { first -> clock.now() - first.recordedAt }
+            ?: Duration.ZERO
+
+        /** Says that a spend is more than the run's own record shows. Empty for a run that never delegated. */
+        suspend fun delegatedNote(seat: String?): String =
+            if (delegatedBy(seat).isEmpty()) "" else "(runs it delegated included) "
+
+        suspend fun events(): List<StoredEvent> = read ?: rowsOf(requireRunId()).also { read = it }
+
+        private suspend fun delegatedBy(seat: String?): List<ChildSpend> =
+            children().filter { seat == null || it.seat == seat }
+
+        private suspend fun children(): List<ChildSpend> =
+            delegated ?: spendOfChildren(events(), counted = mutableSetOf(requireRunId())).also { delegated = it }
+
+        /**
+         * One entry per run [rows] delegated to, each with everything below it added in. Folded run
+         * by run and never as one list of events: a child's seats may share their roles' names with
+         * the parent's, whose quotas they are not.
+         */
+        private suspend fun spendOfChildren(rows: List<StoredEvent>, counted: MutableSet<RunId>): List<ChildSpend> =
+            rows.mapNotNull { it.event as? DelegationEvent.Delegated }
+                .filter { counted.add(it.childRunId) }
+                .map { child ->
+                    val childRows = rowsOf(child.childRunId)
+                    val below = spendOfChildren(childRows, counted)
+                    ChildSpend(
+                        seat = child.seat,
+                        usage = below.fold(RunUsage.of(childRows).total) { sum, next -> sum + next.usage },
+                        steps = stepsEnded(childRows).size + below.sumOf { it.steps },
+                    )
+                }
+
+        private fun stepsEnded(rows: List<StoredEvent>): List<TaskId> =
+            rows.mapNotNull { (it.event as? PlanEvent.PlanStepCompleted)?.stepId }
+
+        private suspend fun rowsOf(id: RunId): List<StoredEvent> {
             val reader = runEvents
                 ?: error("a quota is read from a run's record, and this Breaker has no door to read it through")
             val rows = reader(id).getOrElse { e ->
@@ -427,9 +504,12 @@ class Breaker(
                 "the record of run '$id' has ${rows.undecodableCount} row(s) this build cannot decode, " +
                     "so its spend is unknown"
             }
-            return rows.toList().also { read = it }
+            return rows.toList()
         }
     }
+
+    /** What one delegated run and every run below it spent, and the seat that briefed it. */
+    private class ChildSpend(val seat: String, val usage: CallUsage, val steps: Int)
 
     /**
      * `PlugPermissionGate.check`, unchanged (F15), over the tool's own manifest.

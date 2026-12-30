@@ -17,6 +17,7 @@ import kotlinx.datetime.Instant
 import link.socket.ampere.agents.domain.Urgency
 import link.socket.ampere.agents.domain.cognition.sparks.CognitivePhase
 import link.socket.ampere.agents.domain.event.ArcRunEvent
+import link.socket.ampere.agents.domain.event.DelegationEvent
 import link.socket.ampere.agents.domain.event.EventSource
 import link.socket.ampere.agents.domain.event.MemoryEvent
 import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
@@ -43,6 +44,7 @@ import link.socket.ampere.domain.ai.model.AIModelFeatures.SupportedInputs
 import link.socket.ampere.domain.arc.ArcPhase
 import link.socket.ampere.domain.arc.CompletionRecord
 import link.socket.ampere.domain.arc.TerminationReason
+import link.socket.ampere.propel.CoordinatorDigest
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ArcTraceProjectionTest {
@@ -950,6 +952,45 @@ class ArcTraceProjectionTest {
         assertEquals(Instant.fromEpochMilliseconds(1_100), harness.startedAt, "dated from its latency")
         assertEquals("rule", calls.getValue("own").routingReason, "the start stayed with the call it began")
         assertEquals(220, assertNotNull(trace.usage).total.let { it.inputTokens + it.outputTokens })
+    }
+
+    @Test
+    fun `a parent's trace and its child's hold none of each other's rows`() = runTest {
+        saveCall("parent-run", TokenUsage(inputTokens = 100, outputTokens = 10))
+        saveCall("child-run", TokenUsage(inputTokens = 900, outputTokens = 90))
+        // On the parent's record, and its payload names the child.
+        eventRepository.saveEvent(
+            DelegationEvent.Delegated(
+                eventId = "delegated",
+                childRunId = "child-run",
+                runId = "parent-run",
+                digest = CoordinatorDigest(
+                    problem = "p",
+                    acceptanceCriteria = listOf("a"),
+                    contextSummary = "c",
+                    decisions = emptyList(),
+                    handoffContract = "h",
+                ),
+                seat = "planner",
+                depth = 1,
+                maxDepth = 1,
+                readExternalContent = false,
+                eventSource = EventSource.Agent("planner-agent"),
+                timestamp = Instant.fromEpochMilliseconds(1_100),
+            ),
+            envelope = EventEnvelope(runId = "parent-run"),
+        ).getOrThrow()
+
+        fun found(runId: String) =
+            database.eventStoreQueries.getEventsByRunIdOrPayload(runId).executeAsList().map { it.event_id }
+
+        assertEquals(setOf("complete-parent-run", "delegated"), found("parent-run").toSet())
+        assertEquals(listOf("complete-child-run"), found("child-run"))
+        assertEquals(900, projection.project("child-run").getOrThrow().usage?.total?.inputTokens)
+
+        // A row stored before the column was filled is still found by its payload.
+        seedTrace("legacy-run")
+        assertTrue("plan-start" in found("legacy-run"))
     }
 
     private suspend fun saveCall(runId: String, usage: TokenUsage, seat: String? = null) {

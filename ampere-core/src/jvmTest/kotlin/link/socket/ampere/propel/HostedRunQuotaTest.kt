@@ -24,12 +24,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
+import link.socket.ampere.agents.domain.event.DelegationEvent
 import link.socket.ampere.agents.domain.event.PlanEvent
 import link.socket.ampere.agents.domain.event.ProviderCallCompletedEvent
 import link.socket.ampere.agents.domain.outcome.StepOutcome
 import link.socket.ampere.agents.events.InMemoryEventDoor
 import link.socket.ampere.agents.events.StoredEvent
 import link.socket.ampere.agents.events.utils.generateUUID
+import link.socket.ampere.agents.execution.tools.Tool
 import link.socket.ampere.api.model.TokenUsage
 import link.socket.ampere.domain.ai.configuration.AIConfiguration
 import link.socket.ampere.domain.ai.configuration.AIConfiguration_Default
@@ -46,6 +48,7 @@ import link.socket.ampere.roster.PromptRef
 import link.socket.ampere.roster.RoleConfig
 import link.socket.ampere.roster.RoleId
 import link.socket.ampere.roster.RosterConfig
+import link.socket.ampere.roster.SeatTool
 import link.socket.ampere.time.MutableClock
 
 /**
@@ -301,6 +304,164 @@ class HostedRunQuotaTest {
         }
 
     // ========================================================================
+    // What a run delegated is part of what it spent (AMPR-550)
+    // ========================================================================
+
+    @Test
+    fun `a parent's tokens include what its child spent`() = runBlocking<Unit> {
+        val parent = MeteredUpstreamLlmClient(delegatesFirst = true)
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE), stepInputTokens = 9_400)
+
+        val result = delegating(parent, child, RunPolicy(quotas = RunQuotas(tokens = 10_000)))
+
+        // The child spent 9,500, then the parent's second step the other 500.
+        assertIs<StepOutcome.Success>(result.stepOutcomes[0])
+        assertIs<StepOutcome.Success>(result.stepOutcomes[1])
+        val tripped = assertIs<StepOutcome.Failure>(result.stepOutcomes[2])
+        assertEquals("Quota.Tokens", tripped.tripped?.rule)
+        assertTrue(tripped.error.contains("spent 10000 tokens (runs it delegated included)"), tripped.error)
+        assertEquals(1, parent.stepCalls)
+    }
+
+    @Test
+    fun `a parent's USD includes what its child spent`() = runBlocking<Unit> {
+        val parent = MeteredUpstreamLlmClient(delegatesFirst = true)
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE, HOST_ROLE, HOST_ROLE))
+
+        val result = delegating(parent, child, RunPolicy(quotas = RunQuotas(usd = 4 * STEP_USD)))
+
+        assertIs<StepOutcome.Success>(result.stepOutcomes[1])
+        assertEquals("Quota.Cost", assertIs<StepOutcome.Failure>(result.stepOutcomes[2]).tripped?.rule)
+        assertEquals(3, child.stepCalls)
+        assertEquals(1, parent.stepCalls)
+    }
+
+    @Test
+    fun `a child's steps count against its parent's step quota`() = runBlocking<Unit> {
+        val parent = MeteredUpstreamLlmClient(delegatesFirst = true)
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE, HOST_ROLE))
+
+        // Two of the child's, the delegating step, and one more.
+        val result = delegating(parent, child, RunPolicy(quotas = RunQuotas(steps = 4)))
+
+        assertIs<StepOutcome.Success>(result.stepOutcomes[1])
+        val tripped = assertIs<StepOutcome.Failure>(result.stepOutcomes[2])
+        assertTrue(tripped.error.contains("executed 4 steps"), tripped.error)
+    }
+
+    @Test
+    fun `a child's time is not counted twice`() = runBlocking<Unit> {
+        val parent = MeteredUpstreamLlmClient(delegatesFirst = true, onStep = { clock.advance(5.minutes) })
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE), onStep = { clock.advance(10.minutes) })
+
+        val result = delegating(parent, child, RunPolicy(quotas = RunQuotas(wallClock = 15.minutes)))
+
+        assertIs<StepOutcome.Success>(result.stepOutcomes[1], "ten of the fifteen minutes had gone, not twenty")
+        assertEquals("Quota.Time", assertIs<StepOutcome.Failure>(result.stepOutcomes[2]).tripped?.rule)
+    }
+
+    @Test
+    fun `a child is held to what its parent has left`() = runBlocking<Unit> {
+        val parent = MeteredUpstreamLlmClient(delegatesFirst = true)
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE, HOST_ROLE))
+
+        val result = delegating(
+            parent,
+            child,
+            RunPolicy(quotas = RunQuotas(tokens = STEP_TOKENS)),
+            childQuotas = RunQuotas(tokens = 1_000_000),
+        )
+
+        assertEquals(1, child.stepCalls, "its second step would have passed its own quota and not the parent's")
+        val failed = assertIs<StepOutcome.Failure>(result.stepOutcomes[0])
+        assertTrue(failed.error.contains("Delegated run: Partial"), failed.error)
+        assertEquals(0, parent.stepCalls)
+    }
+
+    @Test
+    fun `a parent with nothing left opens no child`() = runBlocking<Unit> {
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(HOST_ROLE))
+
+        // The delegating step is itself the one step the quota allows.
+        val result = delegating(
+            MeteredUpstreamLlmClient(delegatesFirst = true),
+            child,
+            RunPolicy(quotas = RunQuotas(steps = 1)),
+        )
+
+        val refused = assertIs<StepOutcome.Failure>(result.stepOutcomes[0])
+        assertTrue(refused.error.contains("no steps to spend"), refused.error)
+        assertEquals(0, child.stepCalls)
+        assertTrue(record(result.runId).none { it.event is DelegationEvent })
+    }
+
+    @Test
+    fun `a child is billed to the seat that briefed it and to no other`() = runBlocking<Unit> {
+        // The child's own seat has the parent scout's role name, and is not the parent's scout.
+        val parent = MeteredUpstreamLlmClient(
+            stepSeats = listOf(HOST_ROLE, HOST_ROLE, SCOUT_ROLE),
+            delegatesFirst = true,
+        )
+        val child = MeteredUpstreamLlmClient(stepSeats = listOf(SCOUT_ROLE))
+        val scout = MeteredUpstreamLlmClient()
+
+        val result = delegating(
+            parent,
+            child,
+            RunPolicy(
+                quotas = RunQuotas(
+                    seats = listOf(
+                        SeatQuota(HOST_ROLE, tokens = STEP_TOKENS),
+                        SeatQuota(SCOUT_ROLE, tokens = STEP_TOKENS),
+                    ),
+                ),
+            ),
+            childRole = SCOUT_ROLE,
+            scout = scout,
+        )
+
+        assertIs<StepOutcome.Success>(result.stepOutcomes[0])
+        assertEquals("Quota.Tokens:planner", assertIs<StepOutcome.Failure>(result.stepOutcomes[1]).tripped?.rule)
+        assertIs<StepOutcome.Success>(result.stepOutcomes[2])
+        assertEquals(1, scout.stepCalls)
+    }
+
+    /** Runs a parent whose first step hands work to a one-seat child on [child]. */
+    private suspend fun delegating(
+        parent: MeteredUpstreamLlmClient,
+        child: MeteredUpstreamLlmClient,
+        policy: RunPolicy,
+        childQuotas: RunQuotas = RunQuotas.None,
+        childRole: RoleId = HOST_ROLE,
+        scout: UpstreamLlmClient? = null,
+    ): RunResult {
+        val delegation = Delegation.of(
+            roster = RosterConfig(
+                host = childRole,
+                roles = listOf(RoleConfig(id = childRole, title = "Lead", instructions = PROMPT)),
+            ),
+            seats = listOf(
+                HostedAgent(
+                    id = "seat-child",
+                    role = childRole,
+                    aiConfiguration = AI_CONFIGURATION,
+                    upstreamLlmClient = child,
+                ),
+            ),
+            policy = RunPolicy(quotas = childQuotas),
+            maxChildren = 1,
+        )
+        val childHost = rosterRunHost(createEventApi = door::doorFor, agentScope = scope)
+        val run = openRun(
+            parent,
+            policy,
+            scout = scout,
+            tools = setOf(delegateTool(DELEGATE_TOOL, childHost, delegation)),
+        )
+        return run.execute().also { run.close() }
+    }
+
+    // ========================================================================
     // Fixture
     // ========================================================================
 
@@ -313,6 +474,8 @@ class HostedRunQuotaTest {
         private val stepSeats: List<RoleId> = listOf(HOST_ROLE, HOST_ROLE, HOST_ROLE),
         private val takes: Long = 0,
         private val onStep: () -> Unit = {},
+        private val stepInputTokens: Int = STEP_INPUT_TOKENS,
+        private val delegatesFirst: Boolean = false,
     ) : UpstreamLlmClient {
 
         private val atOnce = AtomicInteger()
@@ -349,7 +512,11 @@ class HostedRunQuotaTest {
                 isStep -> "step conclusion ${stepPrompts.size + 1}"
                 else -> planJson(
                     *stepSeats.mapIndexed { index, seat ->
-                        planStep(STEPS[index], toolToUse = null, seat = seat.value)
+                        if (delegatesFirst && index == 0) {
+                            DELEGATE_STEP
+                        } else {
+                            planStep(STEPS[index], toolToUse = null, seat = seat.value)
+                        }
                     }.toTypedArray(),
                 )
             }
@@ -369,9 +536,9 @@ class HostedRunQuotaTest {
                 ),
                 usage = if (isStep) {
                     Usage(
-                        promptTokens = STEP_INPUT_TOKENS,
+                        promptTokens = stepInputTokens,
                         completionTokens = STEP_OUTPUT_TOKENS,
-                        totalTokens = STEP_INPUT_TOKENS + STEP_OUTPUT_TOKENS,
+                        totalTokens = stepInputTokens + STEP_OUTPUT_TOKENS,
                     )
                 } else {
                     null
@@ -397,12 +564,18 @@ class HostedRunQuotaTest {
         scout: UpstreamLlmClient? = null,
         judge: UpstreamDecisionClient? = null,
         writer: UpstreamLlmClient? = null,
+        tools: Set<Tool<*>> = emptySet(),
     ): HostedRun =
         rosterRunHost(createEventApi = door::doorFor, agentScope = scope).open(
             roster = RosterConfig(
                 host = HOST_ROLE,
                 roles = listOf(
-                    RoleConfig(id = HOST_ROLE, title = "Host", instructions = PROMPT),
+                    RoleConfig(
+                        id = HOST_ROLE,
+                        title = "Host",
+                        instructions = PROMPT,
+                        tools = setOf(DELEGATE_TOOL),
+                    ),
                     RoleConfig(id = SCOUT_ROLE, title = "Scout", instructions = PROMPT),
                     RoleConfig(id = WRITER_ROLE, title = "Writer", instructions = PROMPT),
                 ),
@@ -443,7 +616,7 @@ class HostedRunQuotaTest {
                 }
             },
             goal = goal(GOAL_TEXT),
-            tools = emptySet(),
+            tools = tools,
             policy = policy,
         )
 
@@ -468,10 +641,18 @@ class HostedRunQuotaTest {
 
         val STEPS = listOf("Read the retry policy", "Compare it with the spec", "Write the summary")
 
+        const val DELEGATE_TOOL = "delegate"
+
         val START: Instant = Instant.parse("2026-10-11T12:00:00Z")
         val HOST_ROLE = RoleId("planner")
         val SCOUT_ROLE = RoleId("scout")
         val WRITER_ROLE = RoleId("writer")
+
+        val DELEGATE_STEP: String =
+            planStep("Hand it over", SeatTool(HOST_ROLE, DELEGATE_TOOL).id, HOST_ROLE.value).dropLast(1) +
+                """, "arguments": {"problem": "p", "acceptanceCriteria": ["a"], "contextSummary": "c",""" +
+                """ "decisions": [], "handoffContract": "h"}}"""
+
         val PROMPT = PromptRef(id = "test-prompt", version = 1)
         val AI_CONFIGURATION = AIConfiguration_Default(
             provider = AIProvider_Anthropic,

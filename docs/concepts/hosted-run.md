@@ -7,7 +7,7 @@ tracked_sources:
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/AmpereInstance.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/service/AgentService.kt
   - ampere-core/src/commonMain/kotlin/link/socket/ampere/api/internal/DefaultAgentService.kt
-related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions]
+related: [PropelLoop, TeamLayer, SparkSystem, MemoryProvenance, CognitionTrace, Probe, SubjectRegistry, PlugPermissions, CoordinatorDigestStep]
 last_verified: 2026-12-29
 ---
 
@@ -668,6 +668,34 @@ that loop, moved into Ampere, so the consumer can delete its copy.
     several `StepAdmitted`; a trip fails the step. Then `PlanGate.reviewLoopCall` is asked, at the
     engine's pre-dispatch check, under the run's one-question-at-a-time lock: `Refuse` is told to
     the model and the step goes on, and `Stop` ends the run as a stopped plan does.
+37. **A run a seat delegated is a run of its own, counted against the one that opened it**
+    (AMPR-550). A step on a `delegateTool`, or a looping step's call to one (invariant 36), opens a child through `RunHost.open` and drives it to
+    its end in the step's own coroutine. What it is told and what comes back is
+    [CoordinatorDigestStep](coordinator-digest.md)'s; how it behaves as a run is here.
+    - **Identity.** Its id is minted by Ampere and never derived from the parent's. Its events are
+      filed under that id and name no parent. The link is `DelegationEvent.Delegated` and
+      `Returned` on the parent's record. A child seat may not reuse an agent id of a run above it.
+    - **Quota.** The child opens with each run-wide quota at the lower of its own and what the
+      parent has left, the delegating seat's `SeatQuota` included and the delegating step counted.
+      If nothing is left of one, no child opens. Afterwards the parent's Breaker adds the tokens,
+      USD and steps of every run its `Delegated` events name, and of theirs, each folded on its
+      own; a seat's quota adds the children that seat briefed. Wall clock is never added, because
+      the child ran inside the parent's. A child whose record cannot be read fails the admission.
+      `RunResult.usage` and `HostedRun.usage()` stay the run's own spend.
+    - **Limits.** `Delegation.maxChildren` is counted from `Delegated` events, so it holds across
+      cycles and a resume. `maxDepth` is 1 by default, and the lowest on the way down holds. A
+      resumed child reads its depth and its limit back from the `Delegated` that named it.
+    - **Outside content.** The child starts with the parent's `readExternalContent` as it stood
+      when it was briefed, and its report is `External` to the parent.
+    - **Ends.** `Succeeded` is the step's success. `Partial`, `Failed` and `Stopped` are its
+      ordinary failure, and a refusal that ended the child is not passed on. A cancelled parent
+      cancels its child, which closes, and leaves a `Delegated` with no `Returned`. A held child
+      holds the step with the child's run id as `reference`; `RunHost.settleDelegation` turns the
+      resumed child's result into the parent's `HoldResolution`: `Completed` if it succeeded,
+      `Declined` otherwise.
+    - **Context.** The run puts an internal `DelegationScope` around each step. It is not the run:
+      a parent still does not install itself. The child *is* in the context while it is driven, so
+      a tool of its own that looks a run up finds the child.
 
 ## How it composes
 
@@ -826,10 +854,12 @@ type is a label on a summary, not a row in `KnowledgeStore`.
 
 | Type | Role |
 |------|------|
-| `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
+| `RunHost` | `open(…, runId: RunId? = null, workspace: ExecutionWorkspace? = null)`, `openSeats(roster, seats: List<HostedAgent>, …, runId, workspace)` (the Swift-friendly overload), `openRunSeats(): List<OpenSeat>`; `resume(runId, roster, seats, resolution, tools, policy, workspace)`, `resumeSeats(…)` and `heldRuns(): List<HeldRunSummary>` (AMPR-431), each with a default body — `resume` throws `NoStore`, `heldRuns` is empty; `settleDelegation(runId, child: RunResult): HoldResolution` (AMPR-550, invariant 37), whose default throws `NoStore`. A supplied `runId` is `HostedRun.runId`, `RunResult.runId`, the envelope run id of every event, the task lifecycle's id and LEARN's outcome `ticketId`/`runId`; null mints one. `workspace` is the run's checkout, stamped on every seat's step requests (invariant 29); null is none |
 | `HostedAgent` | Who fills a seat: id, role, sparks, charter (overrides the role's `instructions`, invariant 32), `AIConfiguration`, `CognitiveRelay?`, **required** `UpstreamLlmClient`, `MemoryStore?`, `recallScopes`, affinity, `probes`, `questions`, `UpstreamDecisionClient?`, `userGrants: (suspend (PlugManifest) -> UserGrants)?` (null denies), `outputBudgets: OutputBudgets` — the output caps of this seat's own PERCEIVE, PLAN, LEARN and reasoning-step calls, 500 / 1,000 / 1,000 / 4,000 by default (AMPR-546) |
 | `HostedRun` | `runId`, `plan`, `readExternalContent`, `execute()`, `close()`, `usage()` (what the run has cost so far; invariant 33). `readExternalContent` defaults to `true` on the interface, so an implementation that does not track it is assumed to have read something |
 | `RunPolicy` | `cycles`, `learn`, `planGate`, `recall`, `goalCheck`, `judgmentResultClip`, `quotas`, `maxStepsPerCycle` (null = no cap), `observe`, `cadence`, `rules` (empty by default; invariant 30), `stepResults` (`All` by default; `Dependencies` hands a step only its parents' results, invariant 17), `verdicts` (`VerdictPolicy`: `Record` by default; `Correct` lets a verifier's `Violated` act, invariant 11), `maxConcurrentSteps` (1 by default; above 1 needs `Dependencies`, invariant 35) |
+| `delegateTool` / `Delegation` | `delegateTool(id, host, delegation)` is a tool that opens a child run (AMPR-550, invariant 37). `Delegation`: `roster`, `seats`, `policy` and `maxChildren` (both required), `tools`, `maxDepth` (1), `workspace` (null = the parent's); `Delegation.of` takes a seat list, for Swift |
+| `CoordinatorDigest` / `DelegationReport` | What a child is told and what it hands back; `DelegationReport.render()` is what the parent reads, at most `MAX_CHARS` (1,100). See [CoordinatorDigestStep](coordinator-digest.md) |
 | `RunRule` | `rule: Rule`, `hardness: Hardness`, `origin: String` — one consumer rule every step of the run is admitted against (AMPR-512). `origin` (`"principal"`, `"group"`, an Arc id) is carried, never interpreted, and not on the record: `StepAdmitted` names the rule by `Breaker.ruleName`. `Breaker.canEvaluate(rule)` says which kinds `open` accepts |
 | `PhaseCadence` / `PerceiveCadence` / `RecallCadence` / `LearnCadence` | When PERCEIVE, RECALL and LEARN run again inside a run (AMPR-481, row N4; AMPR-483, rows N3–N5; AMPR-484, row N8). `PerceiveCadence { OncePerRun, Record, WhenDrifted(moveAbove), EveryCycle, WhenMoved }` and `LearnCadence { AtClose, Record, WhenLesson(keepAbove), EveryCycle }` are sealed so acting values arrive without a break; `RecallCadence { OncePerRun, WithPerceive }`. `Record` is one decision call per executed cycle on the host seat carrying up to two questions; nothing moves and `RunResult` is identical. `WhenDrifted(moveAbove)` — `moveAbove` strictly in (0, 1), no default — is the same one call, read by `DriftReceptor`, plus one PERCEIVE model call for every cycle whose verdict was not `Holds`; `PerceiveCadence.EveryCycle` is one PERCEIVE per executed cycle with no judge; `PerceiveCadence.WhenMoved` — the recommended first acting value (AMPR-487) — is no decision call for drift and one PERCEIVE for every cycle after which the Field moved, its verdict from the judgeless `DriftReceptor`, with the lesson question, if asked, in a request of its own; `WithPerceive` is one RECALL beside every re-run PERCEIVE. `LearnCadence.WhenLesson(keepAbove)` — `keepAbove` strictly in (0, 1), no default — is the same one call again, the lesson question riding in the receptor's request, plus one deterministic knowledge row per seat that ran in a successful cycle whose `p(true)` reached the threshold, tagged `cycle:<n>`; `LearnCadence.EveryCycle` is those rows after every successful cycle with no judge. Neither touches the close-time LEARN. `open` refuses `Record`, `WhenDrifted` and `WhenLesson` on a host seat with no transport, and `Record`, `WhenDrifted` and `WhenMoved` with `FieldScope.Off` or a host with no `FieldService`; `WhenMoved` needs no transport, and the two `EveryCycle`s need nothing |
 | `DriftReceptor` | `internal class DriftReceptor(reasoning, moveAbove: Double?, clip, alsoAsk) : Probe<RunDrift>` (`propel/DriftReceptor.kt`, AMPR-483): the decision-backed probe of AMPR-381 J6. `evaluate` is `Holds` with no call for an empty delta, `Violated` with no call for a delta of only `PROTECTED` rows, else one `decide` under OBSERVE read against `moveAbove` — `Violated` at or above, `Holds` below — and `Undetermined(EVIDENCE_UNREADABLE)` for a self-reported or missing distribution or a transport that threw. Evaluated inside a `ProbeSuite` over the host's door under the run id; the lesson question rides in `alsoAsk` and comes back on `judgments`. A null `moveAbove` is no judge (`WhenMoved`, AMPR-487): the first two rules hold, any other non-empty delta is `Violated("moved: n changes …")`, nothing is asked, and `alsoAsk` must be empty |
@@ -928,6 +958,16 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
   installs a check of its own in its place (AMPR-556).
 - **Counting a tool-less step as touching nothing outside its seat.** True of one model call. Once
   it may call tools it is as safe to overlap as the least safe tool its seat offers (AMPR-556).
+- **Merging a child's events into its parent's before folding a quota.** `RunUsage` groups by role
+  name, and a child's `scout` is not the parent's `scout`: the parent's seat quota would be billed
+  for calls that seat never made. Fold each run on its own and add the totals (AMPR-550).
+- **Finding a run's children by their payload.** A run id appears in other runs' rows, which is
+  why the trace query's payload match reads only rows with no envelope run. `Delegated` names the
+  child (AMPR-550).
+- **Giving a child run a host over another store.** The parent's quotas are read through its own
+  door, so a child recorded elsewhere looks as if it spent nothing (AMPR-550).
+- **Settling a held delegation as `Completed` whatever the child's status.** The held step becomes
+  a success, and the steps that depend on it run on work that was not done (AMPR-550).
 - **Counting a step quota from the record alone when steps can overlap.** A step that has been
   admitted and has not ended is on no `PlanStepCompleted`, so two steps admitted together each
   read a spend that lets them through. Counting in-flight steps in a separate number is wrong
@@ -1258,6 +1298,12 @@ interrupted (`heldRuns()` lists it with its `claimedAt`).
   leave through the same door as the rest of the host's work.
 
 ## Not implemented here
+
+AMPR-550 (a seat delegates to a child run) comes without: children that run beside each other or
+beside the parent's other steps (the tool is not `concurrentSafe`); storing digests as Knowledge;
+a trace view that folds a child into its parent; a roster the model chooses; and the Arc path. A
+resumed child runs under the policy its resume is given, which is not lowered to what the parent
+has left; the parent still counts what it spends.
 
 Row H28 (a later cycle plans with the results so far) was recorded ✅ on 2026-10-11 and
 is built (AMPR-424). What it deliberately did *not* come with: re-running PERCEIVE or

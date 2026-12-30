@@ -238,6 +238,33 @@ interface RunHost {
     )
 
     /**
+     * How a run held on a child it delegated is settled, once that child was resumed and has
+     * finished (AMPR-550).
+     *
+     * A delegating step holds when its child does, with the child's run id as the hold's
+     * reference. Resume the child under that id, run and close it, pass its result here, and
+     * [resume] the parent with the answer:
+     *
+     * - a child that [succeeded][RunStatus.Succeeded] is [HoldResolution.Completed] with its
+     *   report, as it would have been had it never held;
+     * - any other end is [HoldResolution.Declined] with its report. A hold can be settled only as
+     *   a success or as the end of the run, and a report of work not done is not a success.
+     *
+     * The first call puts `DelegationEvent.Returned` on the parent's record; asking again returns
+     * the same answer and publishes nothing. Nothing is resumed here, and the delegate tool does
+     * not run again.
+     *
+     * @param runId The parent, still held.
+     * @param child What the resumed child's [HostedRun.execute] returned.
+     * @throws HeldRunUnavailableException if this host keeps no store, which is the default body,
+     *   or holds no record of [runId].
+     * @throws IllegalArgumentException if [child] is itself held, or is not the run [runId] is
+     *   held on.
+     */
+    suspend fun settleDelegation(runId: RunId, child: RunResult): HoldResolution =
+        throw HeldRunUnavailableException(runId, HeldRunUnavailableException.Why.NoStore)
+
+    /**
      * Every held run this host's store records, claimed or not, oldest hold first
      * (AMPR-431).
      *
@@ -261,7 +288,7 @@ interface RunHost {
 }
 
 /** [seats] keyed by each one's own role, refusing two that declare the same one. */
-private fun seatsByRole(seats: List<HostedAgent>): Map<RoleId, HostedAgent> {
+internal fun seatsByRole(seats: List<HostedAgent>): Map<RoleId, HostedAgent> {
     val byRole = seats.groupBy { it.role }
     val duplicated = byRole.filterValues { it.size > 1 }.keys
     require(duplicated.isEmpty()) {
