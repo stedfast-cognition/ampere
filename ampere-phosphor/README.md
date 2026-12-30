@@ -19,7 +19,7 @@ link.socket:ampere-phosphor:<version>
 
 Depends on:
 - `:ampere-core` (cognitive event types)
-- `link.socket:phosphor-core` and `link.socket:phosphor-lumos` 0.10.0
+- `link.socket:phosphor-core` and `link.socket:phosphor-lumos` 0.11.0
   (atmosphere, glyph, look switch, runtime types)
 
 ## Canonical PROPEL mapping
