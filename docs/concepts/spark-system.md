@@ -25,6 +25,11 @@ last_verified: 2026-12-29
 > with env-var interpolation for `repositoryRoot`. The old `RoleSpark` Kotlin
 > singleton hierarchy has been removed.
 
+> **2026-12-29 (AMPR-542):** `role-code.spark.md` admits `harness_code_change` and
+> `harness_investigate`, so a Code agent whose factory was handed those tools keeps them. They
+> are admitted, not requested: an agent built without them is unchanged, and no other role
+> admits them. See [HarnessExecutor](harness-executor.md).
+
 > **2026-12-29 (AMPR-546):** `CognitiveConfig` also carries `outputBudgets`, the output caps
 > of the loop's own model calls, and `SparkBasedAgent.executeReasoningStep` reads
 > `reasoningStep` from it. It reaches the agent the way `phaseSparks` does, and touches

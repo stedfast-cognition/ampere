@@ -99,6 +99,45 @@ class OpenCodeExecutorTest {
     }
 
     @Test
+    fun `a declared model wins over the caller's config and leaves the rest of it alone`() {
+        val spawned = openCodeEnvironment(
+            mapOf(OPENCODE_CONFIG_CONTENT to """{"model":"a/from-json","permission":{"edit":"allow"},"theme":"x"}"""),
+            model = "b/declared",
+        )
+
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"permission":{"edit":"allow","bash":"ask"},"model":"b/declared","theme":"x"}""",
+            ),
+            Json.parseToJsonElement(spawned.getValue(OPENCODE_CONFIG_CONTENT)),
+        )
+    }
+
+    @Test
+    fun `an entry with a model spawns with it in its config and keeps the asks`() = runBlocking<Unit> {
+        if (!posix) return@runBlocking
+        val dump = File(root, "spawn-config.txt")
+        val d = "$"
+        val scripts = FakeAcpAgentScript(File(root, ".scripts").also { it.mkdirs() }.toPath())
+        val agent = scripts.agent(
+            preamble = "printf '%s\\n' \"${d}OPENCODE_CONFIG_CONTENT\" > \"${dump.absolutePath}\"",
+        )
+        val executor = HarnessConfig(binary = agent.absolutePath, model = "anthropic/claude-haiku-4-5")
+            .toExecutor(ExecutionWorkspace(baseDirectory = root.absolutePath), processEnvironment = emptyMap())
+
+        val health = executor.performHealthCheck().getOrThrow()
+        executor.close()
+
+        assertTrue(health.isAvailable, "the fake agent answered initialize: ${health.issues}")
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"permission":{"edit":"ask","bash":"ask"},"model":"anthropic/claude-haiku-4-5"}""",
+            ),
+            Json.parseToJsonElement(dump.readText()),
+        )
+    }
+
+    @Test
     fun `no caller config spawns exactly the asks`() {
         val spawned = openCodeEnvironment(emptyMap())
 

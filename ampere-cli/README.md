@@ -665,9 +665,15 @@ When Anthropic fails, OpenAI is tried. If OpenAI fails, Gemini is tried.
 
 ### Coding Harnesses
 
-A `harnesses:` section hands a plan step's code change to an external coding agent that speaks
-the Agent Client Protocol (ACP), such as [OpenCode](https://opencode.ai). A planner reaches a
-harness through the `harness_code_change` tool; every other tool keeps running in-process.
+A `harnesses:` section hands a plan step's work to an external coding agent that speaks the
+Agent Client Protocol (ACP), such as [OpenCode](https://opencode.ai). The code agent's planner
+reaches a harness through two tools: `harness_code_change` for a change, and
+`harness_investigate` for a question answered without changing a file. Every other tool keeps
+running in-process.
+
+The code agent that `ampere --goal`, `--issues`, `--issue`, `--auto-work` and `ampere work` run
+is offered these tools. An Arc run (`--use-arc-phases`) does not reach a harness yet.
+
 The harness works in the CLI's [agent workspace](#agent-workspace), and what it changed is
 checked against the agent's file access scope after every turn.
 
@@ -675,6 +681,7 @@ checked against the agent's file access scope after every turn.
 harnesses:
   opencode:                        # runs `opencode acp`, recorded as `opencode`
     binary: /opt/homebrew/bin/opencode
+    model: anthropic/claude-haiku-4-5
     prompt-timeout-seconds: 600
     environment:
       OPENCODE_API_KEY: ${OPENCODE_API_KEY}
@@ -693,10 +700,11 @@ harnesses:
 | `id` | The id the harness is recorded under. Always `opencode` for `kind: opencode` | the key, for `kind: acp` |
 | `binary` | The executable: a name on the `PATH` or an absolute path | `opencode` for `kind: opencode`; required for `kind: acp` |
 | `arguments` | Arguments after the binary. For `kind: opencode` they must begin with `acp` | `[acp]` |
+| `model` | The model an OpenCode harness runs on, as OpenCode spells it and passed on unchecked. Refused for `kind: acp`: name the model in that agent's `arguments` or `environment` | the harness's own choice |
 | `shell` | `allow` lets the harness run shell commands | `deny` |
 | `cancel-grace-seconds` | How long a cancelled turn waits for the agent to stop | `5` |
 | `prompt-timeout-seconds` | How long one turn may run before it fails as a timeout | no limit |
-| `tools` | The tool ids routed to this harness, bare or one seat's (`scout/harness_code_change`) | `[harness_code_change]` |
+| `tools` | The tool ids routed to this harness, bare or one seat's (`scout/harness_code_change`). The CLI's own agents hold no seat, so they are offered only bare ids | `[harness_code_change, harness_investigate]` |
 | `environment` | Variables added to the harness's environment | none |
 
 Keep secrets out of the file: an `environment` value written `${NAME}` is read from the

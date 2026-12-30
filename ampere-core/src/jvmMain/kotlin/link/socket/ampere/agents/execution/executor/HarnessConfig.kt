@@ -9,6 +9,7 @@ import link.socket.ampere.agents.execution.executor.acp.GitWorkspaceObserver
 import link.socket.ampere.agents.execution.executor.acp.HarnessPolicy
 import link.socket.ampere.agents.execution.executor.acp.StdioAcpTransport
 import link.socket.ampere.agents.execution.tools.HARNESS_CODE_CHANGE_TOOL_ID
+import link.socket.ampere.agents.execution.tools.HARNESS_INVESTIGATE_TOOL_ID
 import link.socket.ampere.agents.execution.tools.ToolId
 
 /**
@@ -19,6 +20,7 @@ import link.socket.ampere.agents.execution.tools.ToolId
  * harnesses:
  *   opencode:                      # kind opencode: `opencode acp`, recorded as `opencode`
  *     binary: /opt/homebrew/bin/opencode
+ *     model: anthropic/claude-haiku-4-5
  *     prompt-timeout-seconds: 600
  *     environment:
  *       OPENCODE_API_KEY: ${OPENCODE_API_KEY}   # read from the process environment
@@ -27,7 +29,7 @@ import link.socket.ampere.agents.execution.tools.ToolId
  *     binary: my-agent
  *     arguments: [--acp]
  *     shell: allow
- *     tools: [harness_code_change]
+ *     tools: [scout/harness_code_change]
  * ```
  *
  * The section is the YAML route to what a consumer otherwise writes in code: [build] turns
@@ -52,8 +54,13 @@ import link.socket.ampere.agents.execution.tools.ToolId
  * @property cancelGraceSeconds [HarnessPolicy.cancelGrace], in seconds.
  * @property promptTimeoutSeconds [HarnessPolicy.promptTimeout], in seconds; absent is no limit.
  * @property tools The tool ids routed to this harness: bare (`harness_code_change`) or one
- *   seat's (`scout/harness_code_change`). No two harnesses may bind the same id.
+ *   seat's (`scout/harness_code_change`). `harness_code_change` and `harness_investigate` by
+ *   default. No two harnesses may bind the same id.
  * @property environment Variables added to the harness's environment, `${NAME}` resolved.
+ * @property model The model the harness runs on, spelled as the harness spells it and passed
+ *   through unchecked; absent leaves the harness's own choice. For [HarnessKind.OpenCode] it is
+ *   the `model` key of `OPENCODE_CONFIG_CONTENT`, and wins over one set there through
+ *   [environment]. Refused for [HarnessKind.Acp], which has no general way to say it.
  */
 @Serializable
 data class HarnessConfig(
@@ -66,8 +73,9 @@ data class HarnessConfig(
     val cancelGraceSeconds: Long = DEFAULT_CANCEL_GRACE_SECONDS,
     @SerialName("prompt-timeout-seconds")
     val promptTimeoutSeconds: Long? = null,
-    val tools: List<ToolId> = listOf(HARNESS_CODE_CHANGE_TOOL_ID),
+    val tools: List<ToolId> = listOf(HARNESS_CODE_CHANGE_TOOL_ID, HARNESS_INVESTIGATE_TOOL_ID),
     val environment: Map<String, String> = emptyMap(),
+    val model: String? = null,
 ) {
 
     /** The id this harness is recorded under; null only for an unkeyed [HarnessKind.Acp] entry. */
@@ -110,6 +118,12 @@ data class HarnessConfig(
             HarnessKind.Acp -> {
                 if (id.isNullOrBlank()) add("harness '$label': kind acp needs an id")
                 if (binary.isNullOrBlank()) add("harness '$label': kind acp needs a binary")
+                if (model != null) {
+                    add(
+                        "harness '$label': kind acp has no model key; " +
+                            "name the model in the agent's own arguments or environment",
+                    )
+                }
             }
         }
         if (binary != null && binary.isBlank()) add("harness '$label': binary must not be blank")
@@ -145,6 +159,7 @@ data class HarnessConfig(
                 policy = policy,
                 environment = resolved,
                 extraArguments = arguments.drop(1),
+                model = model,
             )
             HarnessKind.Acp -> AcpCodeExecutor(
                 id = recordedId,

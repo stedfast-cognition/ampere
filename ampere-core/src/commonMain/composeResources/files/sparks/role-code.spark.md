@@ -27,7 +27,9 @@
     "git_commit",
     "git_push",
     "git_create_pr",
-    "git_status"
+    "git_status",
+    "harness_code_change",
+    "harness_investigate"
   ],
   "fileAccessScope": {
     "read": ["**/*"],

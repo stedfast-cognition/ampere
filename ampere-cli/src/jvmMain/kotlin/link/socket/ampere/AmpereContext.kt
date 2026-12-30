@@ -27,6 +27,9 @@ import link.socket.ampere.agents.execution.executor.FunctionExecutor
 import link.socket.ampere.agents.execution.executor.build
 import link.socket.ampere.agents.execution.executor.keyed
 import link.socket.ampere.agents.execution.executor.routedOver
+import link.socket.ampere.agents.execution.tools.Tool
+import link.socket.ampere.agents.execution.tools.ToolHarnessCodeChange
+import link.socket.ampere.agents.execution.tools.ToolHarnessInvestigate
 import link.socket.ampere.agents.events.api.EventHandler
 import link.socket.ampere.agents.events.messages.DefaultThreadViewService
 import link.socket.ampere.agents.events.messages.ThreadViewService
@@ -219,11 +222,22 @@ class AmpereContext(
     }
 
     /**
-     * What every tool this CLI's [ampereInstance] dispatches runs on: [FunctionExecutor] — and,
-     * when [harnesses] is not empty, a `RoutedExecutor` over it that sends each harness's tools
-     * to that harness. With no harnesses this is the `FunctionExecutor` itself.
+     * What every tool this CLI's agents and its [ampereInstance] dispatch runs on:
+     * [FunctionExecutor] — and, when [harnesses] is not empty, a `RoutedExecutor` over it that
+     * sends each harness's tools to that harness. With no harnesses this is the `FunctionExecutor` itself.
      */
     val executor: Executor = harnesses.routedOver(FunctionExecutor.create())
+
+    /**
+     * The harness tools [harnesses] bind, for an agent built from this context to nominate
+     * (AMPR-542); empty when none is bound. Only bare ids count: an agent the CLI builds is no
+     * seat of a roster, so a tool bound for one seat (`scout/harness_code_change`) has nothing
+     * to run it here. The role spark still narrows these, so only the code agent keeps them.
+     */
+    val harnessTools: Set<Tool<*>> = run {
+        val bound = harnesses.flatMap { it.config.tools }.toSet()
+        setOf(ToolHarnessCodeChange(), ToolHarnessInvestigate()).filterTo(mutableSetOf()) { it.id in bound }
+    }
 
     /**
      * Public API surface backed by this context's infrastructure.

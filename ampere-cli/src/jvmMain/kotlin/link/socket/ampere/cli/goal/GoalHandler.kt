@@ -105,31 +105,8 @@ class GoalHandler(
         // Ensure the workspace directory exists
         File(workspace.baseDirectory).mkdirs()
 
-        // Create the write_code_file tool
-        val writeCodeTool = createWriteCodeFileTool()
-
-        // Use provided AI configuration or fall back to default
-        val effectiveAiConfig = aiConfiguration ?: AIConfiguration_Default(
-            provider = AIProvider_Anthropic,
-            model = AIModel_Claude.Sonnet_5
-        )
-
-        val agentFactory = AgentFactory(
-            scope = agentScope,
-            ticketOrchestrator = context.environmentService.ticketOrchestrator,
-            workspace = workspace,
-            knowledgeRepository = context.knowledgeRepository,
-            createEventApi = context.environmentService::createEventApi,
-            aiConfiguration = effectiveAiConfig,
-            toolWriteCodeFileOverride = writeCodeTool,
-            upstreamLlmClient = BundledUpstreamLlmClient,
-            // Gates plug-tool dispatch against the persisted grant store instead
-            // of the deny-all default (AMPR-348).
-            database = context.database,
-        )
-
         // Create spark-based code agent
-        val agent = agentFactory.create<SparkBasedAgent<CodeState>>(AgentType.CODE)
+        val agent = agentFactory().create<SparkBasedAgent<CodeState>>(AgentType.CODE)
         currentAgent = agent
 
         // Create event API for this agent to publish events
@@ -188,6 +165,39 @@ class GoalHandler(
         currentActivation = activation
 
         return Result.success(activation)
+    }
+
+    /**
+     * The factory [activateGoal] builds its agent with. `internal` so a test can build the same
+     * agent without activating a goal, which calls a model.
+     */
+    internal fun agentFactory(): AgentFactory {
+        // Create the write_code_file tool
+        val writeCodeTool = createWriteCodeFileTool()
+
+        // Use provided AI configuration or fall back to default
+        val effectiveAiConfig = aiConfiguration ?: AIConfiguration_Default(
+            provider = AIProvider_Anthropic,
+            model = AIModel_Claude.Sonnet_5
+        )
+
+        return AgentFactory(
+            scope = agentScope,
+            ticketOrchestrator = context.environmentService.ticketOrchestrator,
+            workspace = workspace,
+            knowledgeRepository = context.knowledgeRepository,
+            createEventApi = context.environmentService::createEventApi,
+            aiConfiguration = effectiveAiConfig,
+            toolWriteCodeFileOverride = writeCodeTool,
+            upstreamLlmClient = BundledUpstreamLlmClient,
+            // Gates plug-tool dispatch against the persisted grant store instead
+            // of the deny-all default (AMPR-348).
+            database = context.database,
+            // The `harnesses:` section's router and the tools it binds (AMPR-542);
+            // with no section, the default executor and no extra tools.
+            executor = context.executor,
+            additionalTools = context.harnessTools,
+        )
     }
 
     /**

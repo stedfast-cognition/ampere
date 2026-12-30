@@ -107,6 +107,10 @@ fun main(args: Array<String>) {
         // Gates plug-tool dispatch against the persisted grant store instead
         // of the deny-all default (AMPR-348).
         database = context.database,
+        // The `harnesses:` section's router and the tools it binds (AMPR-542);
+        // with no section, the default executor and no extra tools.
+        executor = context.executor,
+        additionalTools = context.harnessTools,
     )
 
     // Create agents based on team configuration (or defaults if no config)

@@ -4,6 +4,7 @@ import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import link.socket.ampere.agents.environment.workspace.ExecutionWorkspace
@@ -69,6 +70,8 @@ internal val OPENCODE_ASK_PERMISSIONS: JsonObject = buildJsonObject {
  *   [OPENCODE_ASK_PERMISSIONS], the caller winning on a colliding key (`model`, say, or a
  *   `permission` entry), objects merged key by key.
  * @param extraArguments Arguments after `acp`.
+ * @param model The model OpenCode runs on, as `provider/model`, passed through unchecked. Set as
+ *   the config's `model` key over whatever [environment] says; null leaves that alone.
  * @throws IllegalArgumentException when [environment]'s [OPENCODE_CONFIG_CONTENT] is not a JSON object.
  */
 fun AcpCodeExecutor.Companion.openCode(
@@ -77,8 +80,9 @@ fun AcpCodeExecutor.Companion.openCode(
     policy: HarnessPolicy = HarnessPolicy(),
     environment: Map<String, String> = emptyMap(),
     extraArguments: List<String> = emptyList(),
+    model: String? = null,
 ): AcpCodeExecutor {
-    val spawnEnvironment = openCodeEnvironment(environment)
+    val spawnEnvironment = openCodeEnvironment(environment, model)
     return AcpCodeExecutor(
         id = OPENCODE_EXECUTOR_ID,
         displayName = "OpenCode (ACP)",
@@ -98,17 +102,22 @@ fun AcpCodeExecutor.Companion.openCode(
 /**
  * [environment] with OpenCode's ask-mode config and auto-update switched off (AMPR-504). A
  * caller's own [OPENCODE_CONFIG_CONTENT] is merged over [OPENCODE_ASK_PERMISSIONS], so setting
- * `model` keeps the asks; a caller's `OPENCODE_DISABLE_AUTOUPDATE` wins.
+ * `model` keeps the asks; a caller's `OPENCODE_DISABLE_AUTOUPDATE` wins. A non-null [model] is
+ * laid over both.
  *
  * @throws IllegalArgumentException when the caller's [OPENCODE_CONFIG_CONTENT] is not a JSON object.
  */
-internal fun openCodeEnvironment(environment: Map<String, String>): Map<String, String> {
+internal fun openCodeEnvironment(
+    environment: Map<String, String>,
+    model: String? = null,
+): Map<String, String> {
     val callerConfig = environment[OPENCODE_CONFIG_CONTENT]?.let { raw ->
         val parsed = runCatching { Json.parseToJsonElement(raw) }.getOrNull()
         require(parsed is JsonObject) { "$OPENCODE_CONFIG_CONTENT must be one JSON object, was: $raw" }
         parsed
     }
-    val config = callerConfig?.let { mergeJsonObjects(OPENCODE_ASK_PERMISSIONS, it) } ?: OPENCODE_ASK_PERMISSIONS
+    val merged = callerConfig?.let { mergeJsonObjects(OPENCODE_ASK_PERMISSIONS, it) } ?: OPENCODE_ASK_PERMISSIONS
+    val config = model?.let { JsonObject(merged + ("model" to JsonPrimitive(it))) } ?: merged
     return mapOf("OPENCODE_DISABLE_AUTOUPDATE" to "1") + environment + (OPENCODE_CONFIG_CONTENT to config.toString())
 }
 

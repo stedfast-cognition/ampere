@@ -81,7 +81,11 @@ Three pressures fix the shape:
   and `routedOver` a default (AMPR-497).
 - `ampere-core/src/jvmMain/.../api/AmpereConfigYaml.kt` — `harnessesFromYaml(path)`, the SDK's
   YAML route. The CLI reads its own `ampere-cli/.../config/AmpereConfig.kt` (`harnesses:`);
-  `AmpereContext` builds `executor` and `harnesses` from it, `StatusCommand` asks each its health.
+  `AmpereContext` builds `executor`, `harnesses` and `harnessTools` from it, `StatusCommand` asks
+  each its health. Both of the CLI's `AgentFactory` calls (`Main.kt` for the work loop,
+  `GoalHandler.agentFactory()` for a goal) pass `executor` and `harnessTools`, and
+  `role-code.spark.md` admits the two tool ids, so the code agent can nominate them (AMPR-542).
+  An Arc run started by the CLI takes neither yet.
 - `agents/execution/tools/ToolHarnessCodeChange.kt` — `harness_code_change` and
   `harness_investigate`, the tools a planner nominates; their own functions fail
   `TOOL_UNAVAILABLE` so an unbound declaration says so.
@@ -170,7 +174,8 @@ Three pressures fix the shape:
   `validation.codeChanges.diffSummary`, which `describeResult()` renders for the next step.
 - **No section, no router.** A config with no `harnesses:` entries routes over nothing, and
   `routedOver` returns the default executor itself — the CLI's `FunctionExecutor`, not an empty
-  `RoutedExecutor`. A section that cannot be bound (a problem in an entry, two entries on one
+  `RoutedExecutor`, and `AmpereContext.harnessTools` is empty, so an agent is never offered a
+  harness tool nothing performs. A section that cannot be bound (a problem in an entry, two entries on one
   tool id, an unset `${NAME}`) binds no harness at all, and says why.
 - **Secrets come from the environment.** An `environment:` value written `${NAME}` is read from
   the process environment when the executor is built; an unset name is an error naming the
@@ -223,6 +228,7 @@ Three pressures fix the shape:
   harnesses:
     opencode:                       # `opencode acp`, recorded as `opencode`
       binary: /opt/homebrew/bin/opencode
+      model: anthropic/claude-haiku-4-5   # optional; kind opencode only
       environment:
         OPENCODE_API_KEY: ${OPENCODE_API_KEY}
     my-agent:                       # any ACP agent, recorded under its key
@@ -230,13 +236,18 @@ Three pressures fix the shape:
       binary: my-agent
       tools: [scout/harness_code_change]
   ```
+  An entry with no `tools:` binds `harness_code_change` and `harness_investigate`. A
+  seat-namespaced id reaches a hosted run's seat, never the CLI's own agents, which hold no seat.
   An SDK consumer reads the same section with `harnessesFromYaml(path)` and hands
   `.routedOver(FunctionExecutor.create(), workspace)` to `Ampere.fromEnvironment(executor = …)`.
 - **Narrow what the harness may write** — stack a `Spark` with a `fileAccessScope` on the
   seat; the request's scope reaches the fence unchanged (AMPR-414).
 - **Let the harness run shell commands** — `HarnessPolicy(shell = ShellAccess.Allow)`.
   Denied by default.
-- **Pick OpenCode's model** — `openCode(environment = mapOf("OPENCODE_CONFIG_CONTENT" to
+- **Pick OpenCode's model** — `model:` on the YAML entry, or `openCode(model = …)`: it becomes the
+  config's `model` key, unchecked, and wins over the caller's JSON (AMPR-542). A `kind: acp` entry
+  with `model:` is refused, since ACP has no general way to say it; use its `arguments` or
+  `environment`. The JSON route still works — `openCode(environment = mapOf("OPENCODE_CONFIG_CONTENT" to
   """{"model":"anthropic/claude-haiku-4-5"}"""))`; `opencode acp` has no `--model` flag. The
   caller's JSON is merged over the permission asks, key by key, and wins on a collision.
 - **Bound a turn** — `HarnessPolicy(promptTimeout = 10.minutes)`; the step fails `TIMEOUT`,
@@ -300,6 +311,10 @@ Three pressures fix the shape:
 - *Adding a CLI config key to `api/AmpereConfigYaml.kt`.* That file is the SDK's `fromYaml`;
   the CLI parses `ampere-cli/.../config/AmpereConfig.kt` through `ConfigParser`, so a section
   only core knows about never reaches `AmpereContext`.
+- *Taking a built router for a used one.* `AmpereContext.executor` was built and tested from
+  AMPR-497 on while no agent the CLI ran was given it (AMPR-542). An executor reaches an agent
+  only with its tool in the factory's `additionalTools` and its id in the role spark's
+  `allowedTools`; test the agent's `effectiveTools` and a dispatch, not the router.
 - *Resolving a harness's secrets at parse time.* The parsed entry keeps `${NAME}` as written;
   only `toExecutor` reads the environment, so a parsed config can be printed or re-encoded
   without carrying a key.
