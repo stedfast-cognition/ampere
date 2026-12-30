@@ -23,6 +23,7 @@ import link.socket.ampere.agents.domain.task.ExecutionAssignment
 import link.socket.ampere.agents.domain.task.Task
 import link.socket.ampere.agents.execution.ToolArgumentSchema
 import link.socket.ampere.agents.execution.completedWorkSection
+import link.socket.ampere.agents.execution.correctionsSection
 import link.socket.ampere.agents.execution.observedSection
 import link.socket.ampere.agents.execution.recalledBlock
 import link.socket.ampere.agents.execution.tools.FunctionTool
@@ -131,6 +132,11 @@ class PlanGenerator(
      *   only the results it names. For a caller that hands steps their results that way: a
      *   hosted run under `StepResults.Dependencies`. False, the default, leaves the prompt
      *   byte-identical. The parser reads either key whatever this says.
+     * @param corrections What the run's verifier found wrong, one failed check per line, or null
+     *   (AMPR-548). Non-null adds the "Checks that failed" block, `correctionsSection`, after
+     *   the [observed] block. It does not make an empty `steps` array valid or invalid; only
+     *   [priorResults] does. Null, the default, leaves the prompt byte-identical. Not handed to
+     *   [customPromptBuilder].
      * @return A Plan containing sequential steps to accomplish the goal, or one with no steps
      *   and a [Plan.refusal] when the transport refused the planning call for good (AMPR-520)
      */
@@ -149,6 +155,7 @@ class PlanGenerator(
         observed: String? = null,
         recallInActivePrompt: Boolean = false,
         namesDependencies: Boolean = false,
+        corrections: String? = null,
     ): Plan {
         // Handle blank task
         if (task is Task.Blank) {
@@ -170,6 +177,7 @@ class PlanGenerator(
                 priorResults = priorResults,
                 observed = observed,
                 namesDependencies = namesDependencies,
+                corrections = corrections,
             )
 
         return try {
@@ -284,7 +292,8 @@ class PlanGenerator(
      * The "observed since the last cycle" block (AMPR-483) sits immediately after it, and
      * only when [observed] is non-null: what OBSERVE saw move in the world, rendered by
      * `observedSection` inside the same kind of data block. Null appends nothing, so every
-     * prompt rendered before the block existed is byte-identical.
+     * prompt rendered before the block existed is byte-identical. The "checks that failed"
+     * block (AMPR-548) follows it on the same terms, when [corrections] is non-null.
      *
      * With [namesDependencies] the schema asks for `dependsOn` and a paragraph before it says
      * what the numbers count and what naming a step buys (AMPR-536). Without it neither is
@@ -300,6 +309,7 @@ class PlanGenerator(
         priorResults: List<StepOutcome>,
         observed: String?,
         namesDependencies: Boolean,
+        corrections: String?,
     ): String = buildString {
         appendLine("You are the planning module of an autonomous $agentRole agent.")
         appendLine("Your task is to create a concrete, executable plan to accomplish the given task.")
@@ -321,6 +331,9 @@ class PlanGenerator(
         }
         if (observed != null) {
             appendLine(observedSection(observed))
+        }
+        if (corrections != null) {
+            appendLine(correctionsSection(corrections))
         }
 
         if (seats.isNotEmpty()) {

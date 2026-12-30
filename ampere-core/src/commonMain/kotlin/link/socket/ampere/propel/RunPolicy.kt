@@ -71,6 +71,8 @@ import link.socket.ampere.memory.RecallSource
  *   run whose every step would fail closed. The default holds none.
  * @property stepResults Which earlier results a step is handed when it runs (AMPR-536). See
  *   [StepResults]; the default hands every step every result.
+ * @property verdicts What the run does when one of the verifier seat's probes is `Violated`
+ *   (AMPR-548). See [VerdictPolicy]; the default records the verdict and changes nothing.
  */
 @AmpereStableApi
 data class RunPolicy(
@@ -86,6 +88,7 @@ data class RunPolicy(
     val cadence: PhaseCadence = PhaseCadence(),
     val rules: List<RunRule> = emptyList(),
     val stepResults: StepResults = StepResults.All,
+    val verdicts: VerdictPolicy = VerdictPolicy.Record,
 ) {
 
     init {
@@ -97,6 +100,48 @@ data class RunPolicy(
             "a capped cycle runs at least one step; got $maxStepsPerCycle"
         }
     }
+}
+
+/**
+ * What a run does with the verdicts of its verifier seat's [HostedAgent.probes] (AMPR-548).
+ *
+ * Only a `Verdict.Violated` can act. `Holds`, `Warn` and `Undetermined` change nothing under
+ * either value, so a verdict can convict a run and never acquit it: a passing check does not
+ * end a run early or make up for a failed step. The run's other judgments, [GoalCheck] and the
+ * verifier's [HostedAgent.questions], stay record-only whatever this says.
+ *
+ * Neither value makes a model call of its own. A probe that makes one bills for it each time
+ * it is evaluated.
+ */
+@AmpereStableApi
+sealed interface VerdictPolicy {
+
+    /**
+     * Publish each verdict and read none. The default: the probes run in the OBSERVE before
+     * each PLAN, and the run is the same whatever they find.
+     */
+    data object Record : VerdictPolicy
+
+    /**
+     * Correct the next PLAN with what a probe found wrong, and do not end
+     * [RunStatus.Succeeded] while one is `Violated`.
+     *
+     * - **The next PLAN is told.** Each `Violated` report of the OBSERVE before a PLAN, the
+     *   first one included, reaches that PLAN's prompt with its reason. This adds no cycle and
+     *   no PLAN call: the planner may still answer with no steps, and [RunPolicy.cycles] still
+     *   caps the run.
+     * - **The last cycle is checked too.** After an executed cycle that reached the cap, where
+     *   no OBSERVE would follow, the probes are evaluated once more. Their [RunObservation]
+     *   carries the next cycle's number, so a cycle of 1 still means that nothing has run.
+     * - **The latest evaluation decides the status.** When it holds a `Violated` report, a run
+     *   that would have ended [RunStatus.Succeeded] ends [RunStatus.Partial] if a step
+     *   succeeded and [RunStatus.Failed] if none did, with the reports on
+     *   [RunResult.violations]. A violation that a later cycle put right does not count.
+     *
+     * `RunHost.open` refuses this value when the roster has no verifier seat that declares a
+     * probe: nothing could ever convict the run.
+     */
+    data object Correct : VerdictPolicy
 }
 
 /**

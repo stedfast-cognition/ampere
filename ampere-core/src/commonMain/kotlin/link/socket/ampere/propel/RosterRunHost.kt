@@ -368,6 +368,10 @@ internal class RosterRunHost(
      * (AMPR-544): it would cap nothing, silently. One for a role the roster holds and no seat
      * fills is allowed, because that role runs no step.
      *
+     * [VerdictPolicy.Correct] with no probe on a verifier seat is refused (AMPR-548): nothing
+     * could convict the run, so it would end `Succeeded` unchecked under a policy that says it
+     * was checked.
+     *
      * The last is a blank caller-supplied run id (AMPR-385 row H27). The id is the only
      * thing that joins the run's events, its task lifecycle and its outcome, and a blank
      * one joins them to nothing a reader can query by. Whether the id is already *open*
@@ -453,6 +457,17 @@ internal class RosterRunHost(
                 "the verifier seat '${verifier.role.value}' declares the questions " +
                     "${verifier.questions.keys.joinToString()} and carries no " +
                     "upstreamDecisionClient; a decision transport is opted into, never inherited"
+            }
+        }
+        if (policy.verdicts == VerdictPolicy.Correct) {
+            require(verifier != null && verifier.probes.isNotEmpty()) {
+                "VerdictPolicy.Correct acts on the verifier seat's probes, and " +
+                    (
+                        verifier?.let { "the verifier seat '${it.role.value}' declares none" }
+                            ?: "this roster has no filled verifier seat"
+                        ) +
+                    "; nothing could convict the run, so declare a probe on that seat " +
+                    "(HostedAgent.probes) or keep VerdictPolicy.Record"
             }
         }
         policy.rules.firstOrNull { !Breaker.canEvaluate(it.rule) }?.let { unevaluable ->
