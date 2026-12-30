@@ -395,7 +395,8 @@ about how well a goal was met. The run bench is the one that reaches a model.
 - The goals: `src/jvmTest/kotlin/.../run/RunBenchCorpus.kt`.
 - The gates: `RunBenchTest`, `UsageBudgetTest`, `RunBenchPlaybackTest`,
   `RunBenchCorpusTest`, `RunBenchLiveTest`. All offline, on a scripted transport
-  with fixed usage, in plain `jvmTest`.
+  with fixed usage, in plain `jvmTest`. `RunBenchRecordedTest` replays the
+  committed live recordings beside them.
 
 ### Goal met is the case's own check
 
@@ -450,15 +451,38 @@ as it stands at replay.
 ./gradlew :ampere-eval:runBenchLive -PrunDryRun=true
 
 # The live arms. Network, and it spends money: running this is the approval.
-# The key is `anthropic_api_key` in local.properties; an arm without it is
-# skipped and named.
-./gradlew :ampere-eval:runBenchLive
+# With no key, here or in local.properties, the arms are skipped and named.
+ANTHROPIC_API_KEY=… ./gradlew :ampere-eval:runBenchLive
 ./gradlew :ampere-eval:runBenchLive -PrunArms=solo-large -PrunCases=stock-ledger -PrunRepeats=1
 ```
 
 A live run replaces `src/jvmTest/resources/run/recorded/<arm>.jsonl` for each
 arm it runs, a narrowed one included. Recordings are committed and public, so
-the goals hold constructed facts only. None is committed yet.
+the goals hold constructed facts only.
+
+### The first recording
+
+Recorded 2026-12-29: eight goals, three repeats, 193 model calls, $1.96.
+
+| arm | goals met | model calls | tokens in | tokens out | USD | USD per goal met | wall clock |
+| -- | -- | -- | -- | -- | -- | -- | -- |
+| `solo-large` | 24/24 | 97 | 129996 | 33369 | $1.1874 | $0.0495 | 5m 30s |
+| `trio-tiered` | 22/24 | 96 | 126118 | 61705 | $0.7753 | $0.0352 | 6m 23s |
+
+- The host spent $0.7506 of the trio's $0.7753. The two workers made half the
+  calls for $0.0247.
+- Both misses are `word-pipeline`: the solver reversed a word wrongly and the
+  checker passed it. Both runs ended `Succeeded`.
+- Most of what PERCEIVE produced was thrown away. 40 of its 48 replies stopped
+  at the default 500-token cap, so their JSON did not parse and the planner got
+  the fallback insight. That is all 24 of the trio's and 16 of the solo's, so the
+  arms did not plan from equal input.
+- `solo-large` met every goal, so this corpus cannot show an arm doing better
+  than it. Eight goals and three repeats do not settle which topology is better.
+
+`RunBenchRecordedTest` replays both files. When a prompt changes they go stale,
+and the test is skipped with the reason rather than failed, because recording
+again costs money.
 
 ## Re-recording a golden trace
 

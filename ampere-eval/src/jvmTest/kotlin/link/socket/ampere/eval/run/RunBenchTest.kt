@@ -14,6 +14,7 @@ import link.socket.ampere.propel.PlanGate
 import link.socket.ampere.propel.RunPolicy
 import link.socket.ampere.propel.RunStatus
 import link.socket.ampere.trace.CallUsage
+import link.socket.ampere.trace.RunUsage
 
 /**
  * AMPR-555 task 1: two arms over two goals through the production run host, on a transport with a
@@ -80,6 +81,13 @@ class RunBenchTest {
         assertEquals(RunStatus.Succeeded, missed.status)
         assertEquals(listOf("ANSWER: 6"), missed.outputs)
         assertTrue("not met: case 'product' on arm 'solo-large' repeat 0, run Succeeded" in report.render())
+    }
+
+    @Test
+    fun `a report writes small amounts out`() {
+        val usage = RunUsage(total = cost(modelCalls = 1, input = 1, output = 1, usd = 0.0007))
+        val record = RunRecord(RunKey("c", "a", 0), goalMet = true, status = RunStatus.Succeeded, usage = usage)
+        assertTrue("| $0.0007 | $0.0007 |" in RunBenchReport(listOf("a"), listOf(record)).render())
     }
 
     @Test
