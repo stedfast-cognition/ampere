@@ -460,23 +460,26 @@ A live run replaces `src/jvmTest/resources/run/recorded/<arm>.jsonl` for each
 arm it runs, a narrowed one included. Recordings are committed and public, so
 the goals hold constructed facts only.
 
-### The first recording
+### The committed recording
 
-Recorded 2026-12-29: eight goals, three repeats, 193 model calls, $1.96.
+Recorded 2026-12-29: eight goals, three repeats, 193 model calls, $1.80. The
+numbers are the replay's, so wall clock is the calls' own latencies.
 
 | arm | goals met | model calls | tokens in | tokens out | USD | USD per goal met | wall clock |
 | -- | -- | -- | -- | -- | -- | -- | -- |
-| `solo-large` | 24/24 | 97 | 129996 | 33369 | $1.1874 | $0.0495 | 5m 30s |
-| `trio-tiered` | 22/24 | 96 | 126118 | 61705 | $0.7753 | $0.0352 | 6m 23s |
+| `solo-large` | 24/24 | 97 | 129748 | 29039 | $1.0998 | $0.0458 | 4m 40s |
+| `trio-tiered` | 23/24 | 96 | 127274 | 56927 | $0.6965 | $0.0303 | 5m 36s |
 
-- The host spent $0.7506 of the trio's $0.7753. The two workers made half the
-  calls for $0.0247.
-- Both misses are `word-pipeline`: the solver reversed a word wrongly and the
-  checker passed it. Both runs ended `Succeeded`.
-- Most of what PERCEIVE produced was thrown away. 40 of its 48 replies stopped
-  at the default 500-token cap, so their JSON did not parse and the planner got
-  the fallback insight. That is all 24 of the trio's and 16 of the solo's, so the
-  arms did not plan from equal input.
+- The host spent $0.6721 of the trio's $0.6965. The two workers made half the
+  calls for $0.0244.
+- The miss is `word-pipeline`: the solver reversed a word wrongly and the
+  checker passed it. The run ended `Succeeded`.
+- Four of the 48 PERCEIVE replies, two per arm, stopped at the token cap and did
+  not parse, so those runs planned from the fallback insight.
+- The recording was interrupted after 46 runs. The trio's third repeat of
+  `word-pipeline` and `league-table` was recorded minutes later in a run of its
+  own and relabelled from repeat 0 to repeat 2. Nothing already recorded was
+  run again.
 - `solo-large` met every goal, so this corpus cannot show an arm doing better
   than it. Eight goals and three repeats do not settle which topology is better.
 

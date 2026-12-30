@@ -43,11 +43,11 @@ class RunBenchRecordedTest {
         val solo = report.arm(RunArms.SOLO_LARGE)
         val trio = report.arm(RunArms.TRIO_TIERED)
         assertEquals(24 to 24, solo.goalsMet to solo.runs)
-        assertEquals(22 to 24, trio.goalsMet to trio.runs)
-        assertEquals(listOf<Long>(97, 129_996, 33_369), solo.total.counts())
-        assertEquals(listOf<Long>(96, 126_118, 61_705), trio.total.counts())
+        assertEquals(23 to 24, trio.goalsMet to trio.runs)
+        assertEquals(listOf<Long>(97, 129_748, 29_039), solo.total.counts())
+        assertEquals(listOf<Long>(96, 127_274, 56_927), trio.total.counts())
         assertEquals(
-            listOf(0, 2).map { RunKey("word-pipeline", RunArms.TRIO_TIERED, it) },
+            listOf(RunKey("word-pipeline", RunArms.TRIO_TIERED, 1)),
             report.records.filterNot { it.goalMet }.map { it.key },
         )
         assertTrue(report.arms.all { it.unknownUsage == 0 && it.unpricedRuns == 0 })
